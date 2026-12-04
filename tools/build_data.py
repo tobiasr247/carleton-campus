@@ -4,7 +4,8 @@ Run:  python -I tools/build_data.py
 Coordinates: metres, x = east, z = south (Three.js: north is -z), origin = ORIGIN below.
 Rings are lists of [x, z]; not closed (last != first). Outer rings are CCW in (x, -z) space
 (i.e. CCW on a north-up map), holes are CW.
-Heights: overrides.json (by building name) > OSM height > OSM levels * floor height > default by kind.
+Heights: overrides.json (by building name) > OSM height > City of Ottawa LOD1 (2020 LiDAR, see
+tools/ottawa_lod1.py) > OSM levels * floor height > default by kind.
 """
 import json, math, os, sys
 
@@ -12,6 +13,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RAW = os.path.join(ROOT, "data", "osm_raw.json")
 OVR = os.path.join(ROOT, "data", "overrides.json")
 OUT = os.path.join(ROOT, "data", "campus.json")
+LOD1 = os.path.join(ROOT, "data", "ottawa_lod1.json")
 
 ORIGIN = (45.3860, -75.6960)  # lat, lon ~ centre of campus (near Library / Tory)
 KX = math.cos(math.radians(ORIGIN[0])) * 111320.0
@@ -47,6 +49,31 @@ def orient(ring, ccw=True):
     if (a > 0) != ccw:
         ring = ring[::-1]
     return ring
+
+
+def centroid(r):
+    return sum(p[0] for p in r) / len(r), sum(p[1] for p in r) / len(r)
+
+
+def inside(pt, r):
+    x, z = pt
+    c = False
+    for i in range(len(r)):
+        x1, z1 = r[i]
+        x2, z2 = r[i - 1]
+        if (z1 > z) != (z2 > z) and x < (x2 - x1) * (z - z1) / (z2 - z1) + x1:
+            c = not c
+    return c
+
+
+def lod1_height(ring, blocks):
+    """Ottawa LOD1 blocks are often whole merged complexes. Returns (height, 'match'|'cap') or (None, '')."""
+    c = centroid(ring)
+    for blk in blocks:
+        if inside(c, blk["outer"]):
+            ratio = abs(area_signed(blk["outer"])) / max(abs(area_signed(ring)), 1.0)
+            return blk["h"], ("match" if 0.6 < ratio < 1.6 else "cap")
+    return None, ""
 
 
 def stitch(segs):
@@ -109,6 +136,7 @@ def area_kind(t):
 def main():
     raw = json.load(open(RAW, encoding="utf8"))
     ovr = json.load(open(OVR, encoding="utf8")) if os.path.exists(OVR) else {}
+    blocks = [b for b in json.load(open(LOD1, encoding="utf8")) if b["h"] >= 2.5] if os.path.exists(LOD1) else []
     nodes, ways = {}, {}
     for e in raw["elements"]:
         if e["type"] == "node":
@@ -140,19 +168,32 @@ def main():
                           "shed": 1, "hut": 1, "greenhouse": 1}.get(kind, 2)
             floor = 3.0 if kind in ("dormitory", "apartments", "house", "detached", "terrace", "residential") else 4.0
             h = o.get("height", num(t.get("height")))
+            src = "override" if "height" in o else ("osm" if h is not None else "")
             if h is None:
                 h = levels * floor + (1.0 if kind in ("university", "dormitory", "public") else 0.0)
                 if kind in ("house", "detached", "terrace") and "building:levels" not in t:
                     h = 7.5
+                src = "levels"
+                lh, how = lod1_height(pts, blocks)
+                if how == "match" or (how == "cap" and lh < h):
+                    h, src = lh, "lod1"
+                    if "levels" in o or "building:levels" in t:
+                        # LiDAR max catches stacks/antennas/atria: trust known storey counts, clamp height
+                        h = min(h, levels * 5.6)
+                        if h < levels * 2.8:  # LiDAR rarely under-reads: fewer storeys than tagged
+                            levels = max(1, round(h / floor))
+                    else:
+                        levels = max(1, round(h / floor))
             minh = o.get("minHeight", num(t.get("min_height")) or 0.0)
             if kind == "roof":
                 minh, h = max(minh, 3.0), max(h, 4.0)
-            b = {"id": w["id"], "name": name, "kind": kind, "levels": levels, "height": round(h, 1),
+            b = {"id": w["id"], "name": name, "kind": kind, "levels": levels, "height": round(h, 1), "heightSrc": src,
                  "minHeight": round(minh, 1), "outer": orient(pts, True), "holes": [],
                  "style": o.get("style", ""), "roof": t.get("roof:shape", "flat"),
                  "material": o.get("material", t.get("building:material", "")),
                  "colour": o.get("colour", t.get("building:colour", "")),
                  "roofColour": o.get("roofColour", t.get("roof:colour", "")),
+                 "windows": o.get("windows", ""),
                  "campus": kind in ("university", "dormitory", "public", "service") or bool(o)}
             out["buildings"].append(b)
             continue

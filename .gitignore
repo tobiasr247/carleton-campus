@@ -4,3 +4,5 @@ docs/shots/
 .claude/settings.local.json
 __pycache__/
 *.pyc
+ref/
+data/ottawa/

@@ -23,3 +23,7 @@ SOFTWARE.
 The map data in data/campus.json is derived from OpenStreetMap and is
 © OpenStreetMap contributors, available under the Open Database License (ODbL):
 https://www.openstreetmap.org/copyright
+
+data/ottawa_lod1.json and the building heights derived from it contain information licensed
+under the Open Government Licence – City of Ottawa:
+https://ottawa.ca/en/city-hall/open-transparent-and-accountable-government/open-data/open-data-licence-version-20

@@ -21,14 +21,14 @@ Sourcing: second pass used web research; entries tagged (src:) are sourced, othe
 - Glass walls divided by vertical concrete fins between every pane (src: architizer.com Nicol page / sprott.carleton.ca). Colour: pale concrete fins #bdbab2, glass #7fa3b0 (hex unverified).
 - Skylit three-storey central "hive" atrium with classrooms around it (src: architizer.com). View axis runs from Rideau River to the campus entry plaza/transit hub (src: archdaily.com).
 ### Richcraft Hall (ex River Building) - Moriyama Teshima + grc; 145,000 sq ft; storeys 6 (OSM) vs 7 (carleton.ca archive, unclear)
-- Orientation: designed to sit as close to the Rideau River as possible with terraces (src: archive.mtarch.com/?p=8367). Facade material/colour: (unverified).
+- Orientation: designed to sit as close to the Rideau River as possible with terraces (src: archive.mtarch.com/?p=8367). Facade (photo: RichcraftHall_Carleton_2019.jpg, Carleton_University_s_Richcraft_Hall.jpg, richcraft-hall-800x600-1.jpg): blue-green curtain wall with fine light mullions on the river-facing SW faces, dark grey-purple brick wings with ribbon windows, dark louvred top storey under a cantilevered roof slab; stone/concrete podium. 7 floor bands (6 + penthouse) for 33.5 m. Green wall is interior atrium (RichcraftGreenWall_Carleton_2019.jpg), not modelled.
 ### Canal Building - opened Jan 2011, grc + Moriyama Teshima, 95,000 sq ft, overlooks Rideau Canal; >=7 floors (src: newsroom.carleton.ca 2011, mtarch.com)
-- Facade material/colour: (unverified, kept glass #7fa3b0).
+- Facade (photo: canal-building-800x600-1.jpg): pale grey-blue glass + metal base (2 floors), purple-brown brick with ribbon windows, grey metal-panel top floor; entrance on SW face (from path adjacency, not photo-confirmed). Was all-glass.
 ### Nideyinan Centre (University Centre) - 1970, brown "Carleton brick" and board-formed concrete; >=4 floors (src: capitalmodern.ca/?p=2175)
 - Brick #7a4a35 with concrete columns; north entrance keeps original brick; 2000s atrium over the former maintenance laneway; bookstore/cafeteria face Campus Ave; large hall links to Tory (src: capitalmodern.ca). Previous glass guess was wrong.
 ### Mackenzie Building - 1964 (north blocks), Craig and Kohler (src: capitalmodern.ca/?p=2709)
 - Iron-spot brick #6e4435, wide concrete slab edges, concrete+glass stair blocks. Four offset blocks in a pinwheel around a south-facing courtyard. Narrow inset VERTICAL windows on classroom blocks. Bridges link to Minto CASE and the Architecture Building 5th floor. Storeys: keep OSM 5 (unverified).
-### Minto CASE - off the east wing of Mackenzie, has wind tunnel and 400-seat lecture theatre (src: carleton.ca/campus/buildings/the-minto-centre). Facade/architect: (unverified).
+### Minto CASE - off the east wing of Mackenzie, has wind tunnel and 400-seat lecture theatre (src: carleton.ca/campus/buildings/the-minto-centre). Facade (photo: MintoCASE_Carleton_2019.jpg, minto-thumb-400x300-2.jpg): dark brown-grey brick with narrow ribbon windows plus dark tinted glass grid; round lecture theatre not modelled (footprint only). Architect: (unverified).
 
 ## Other buildings (material, colour, windows) - all (unverified) detail
 - Tory, Herzberg, Steacie, Southam, Paterson, St. Patrick's, Azrieli Pavilion: 1960s-70s, brick #7a4535 or concrete #b4b0a6, punched/ribbon windows.

@@ -54,6 +54,7 @@ export function getStyle(b) {
   const big = ['garage', 'service', 'roof', 'shed'].includes(b.kind) || /park|garage|athlet|tennis|field house|maintenance|service/i.test(b.name || '');
   const deck = /park|garage/i.test(b.name || '') || b.kind === 'garage';
   if (big) { type = deck ? 'deck' : 'none'; if (!b.colour && !mat) wall = PALETTE.concreteBig; }
+  if (b.windows && b.windows in TYPE_ID) type = b.windows; // overrides.json "windows": none|ribbon|punched|curtain|deck
   roof = parseCol(b.roofColour) ?? shade(PALETTE.roofCampus, 0.88 + hash(n + 11) * 0.24);
   const fH = type === 'deck' ? 3.2 : floorH;
   win = { type, floorH: fH, winW: dorm ? 1.3 : 1.6, spacing: dorm ? 3.8 : 4.2, sill: 0.9 };

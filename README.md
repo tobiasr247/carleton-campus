@@ -20,6 +20,7 @@ A walkable 3D version of Carleton University in Ottawa that runs in your browser
 
 ## What's in it
 
+- Real building heights from the City of Ottawa's 2020 LiDAR survey.
 - The real campus layout from OpenStreetMap: about 880 buildings, roads and paths, the Rideau River, the canal, the O-Train line and real tree positions.
 - Detailed landmarks: Dunton Tower, MacOdrum Library and the quad, Nicol, Richcraft, Canal, Nideyinàn (the old Unicentre), Mackenzie and Minto CASE.
 - A minimap, compass and building labels.
@@ -38,7 +39,9 @@ Then open http://localhost:8173. To rebuild the map data from OpenStreetMap, see
 
 ## Credits
 
-Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), under the ODbL. Rendering with [three.js](https://threejs.org).
+Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), under the ODbL.
+
+Building heights: contains information licensed under the [Open Government Licence – City of Ottawa](https://ottawa.ca/en/city-hall/open-transparent-and-accountable-government/open-data/open-data-licence-version-20) (3D Buildings LOD1, 2020 LiDAR). Rendering with [three.js](https://threejs.org).
 
 This is a fan project. It is not affiliated with or endorsed by Carleton University.
 

@@ -19,6 +19,7 @@ function tile(o) {
     for (let y = 0; y < H; y += 5) { g.beginPath(); g.moveTo(0, y + .5); g.lineTo(W, y + .5); g.stroke(); }
     for (let y = 0, r = 0; y < H; y += 5, r++) for (let x = (r % 2) * 8; x < W; x += 16) { g.beginPath(); g.moveTo(x + .5, y); g.lineTo(x + .5, y + 5); g.stroke(); }
   }
+  if (o.louver) { g.strokeStyle = o.louver; g.lineWidth = 1.5; for (let y = 4; y < H; y += 7) { g.beginPath(); g.moveTo(0, y); g.lineTo(W, y); g.stroke(); } }
   // window rect in fractions (x0,y0,x1,y1)
   const [x0, y0, x1, y1] = o.win.map((v, i) => v * (i % 2 ? H : W));
   if (o.frame) { g.fillStyle = o.frame; g.fillRect(x0 - 2, y0 - 2, x1 - x0 + 4, y1 - y0 + 4); }
@@ -71,12 +72,25 @@ const F = {
   concrete: { bay: 3.6, m: () => mat({ wall: '#b4b0a6', win: [0.17, 0.25, 0.83, 0.74], glass: '#8fb2c0', glass2: '#6f94a2', frame: '#8f8c84', mull: 2, pier: '#a6a299', pierW: 9, band: '#9d998f' }, 0.95) },
   concreteBrick: { bay: 3.6, m: () => mat({ wall: '#7a4535', brick: 1, mortar: 'rgba(0,0,0,0.18)', win: [0.2, 0.28, 0.8, 0.74], glass: '#8fb2c0', glass2: '#6f94a2', frame: '#b4b0a6', mull: 2, pier: '#b4b0a6', pierW: 11, band: '#b4b0a6' }) },
   metal: { bay: 2.4, m: () => mat({ wall: '#6c7278', win: [0.08, 0.2, 0.92, 0.78], glass: '#a9cad6', glass2: '#7fa3b0', frame: '#4a5560', mull: 2, band: '#8a9096' }, 0.4, 0.3) },
-  // Nicol: glass panes separated by vertical pale concrete fins
-  fin: { bay: 1.6, m: () => mat({ wall: '#bdbab2', win: [0.14, 0.0, 0.86, 1.0], glass: '#a9cad6', glass2: '#7fa3b0', frame: '#bdbab2', mull: 1 }, 0.3, 0.1) },
+  // Nicol: glass panes between vertical warm bronze/timber-toned fins (photo: nicol-building-800x600-1)
+  fin: { bay: 1.6, m: () => mat({ wall: '#a98f78', win: [0.2, 0.0, 0.8, 1.0], glass: '#c3d6df', glass2: '#8fb0c0', frame: '#a98f78', mull: 1 }, 0.3, 0.1) },
+  // Nicol ground floor: clear glazing, fins thinner
+  finGf: { bay: 2.4, m: () => mat({ wall: '#a98f78', win: [0.06, 0.04, 0.94, 0.96], glass: '#d0dfe5', glass2: '#6f8f9d', frame: '#a98f78', mull: 2, transom: 0.2 }, 0.25, 0.1) },
+  // Richcraft: blue-green curtain wall with fine light mullions; dark grey-purple brick wings; dark louvred top storey
+  rcGlass: { bay: 2.4, m: () => mat({ wall: '#4d6b7d', win: [0.02, 0.03, 0.98, 0.97], glass: '#7fb0c6', glass2: '#3f7390', mull: 4, frame: '#cfd8dc', band: '#8da4ae', bandH: 6 }, 0.22, 0.2) },
+  rcBrick: { bay: 5, m: () => mat({ wall: '#5f585b', brick: 1, mortar: 'rgba(0,0,0,0.22)', win: [0.1, 0.32, 0.9, 0.7], glass: '#9fb7c4', glass2: '#6f8a99', frame: '#dfe3e5', mull: 4 }, 0.85) },
+  darkLouver: { bay: 3, m: () => mat({ wall: '#3d4247', louver: 'rgba(255,255,255,0.12)', win: [0.45, 0.4, 0.55, 0.45], glass: '#3d4247', frame: null }, 0.7, 0.2) },
+  // Canal: pale grey-blue glass/metal base, purple-brown brick ribbon windows above, grey metal-panel top
+  glassLight: { bay: 1.8, m: () => mat({ wall: '#9aa6ae', win: [0.03, 0.1, 0.97, 0.9], glass: '#bcd6dc', glass2: '#8fb3bf', mull: 2, frame: '#8a949b', band: '#8a949b' }, 0.25, 0.2) },
+  canalBrick: { bay: 4.2, m: () => mat({ wall: '#6d4a4d', brick: 1, mortar: 'rgba(0,0,0,0.2)', win: [0.08, 0.3, 0.92, 0.72], glass: '#a9c0cc', glass2: '#7d9aa8', frame: '#d4d8da', mull: 3 }, 0.85) },
+  metalTop: { bay: 3, m: () => mat({ wall: '#aeb4b8', louver: 'rgba(60,70,80,0.35)', win: [0.45, 0.4, 0.55, 0.45], glass: '#aeb4b8', frame: null }, 0.45, 0.3) },
+  // Minto CASE: dark tinted glass grid + dark brown-grey brick with narrow ribbon windows
+  darkGlass: { bay: 1.8, m: () => mat({ wall: '#2f353b', win: [0.03, 0.04, 0.97, 0.96], glass: '#5f6d78', glass2: '#38434c', mull: 1, frame: '#1f2327', band: '#1f2327', bandH: 4 }, 0.2, 0.3) },
+  mintoBrick: { bay: 4, m: () => mat({ wall: '#5b4e4d', brick: 1, mortar: 'rgba(0,0,0,0.22)', win: [0.12, 0.36, 0.88, 0.58], glass: '#4a545c', glass2: '#2f383f', frame: '#1f2327', mull: 2 }, 0.9) },
   // Mackenzie: iron-spot brick, wide concrete slab edges, narrow inset vertical windows
-  mackBrick: { bay: 2.6, m: () => mat({ wall: '#6e4435', brick: 1, mortar: 'rgba(0,0,0,0.18)', win: [0.38, 0.12, 0.62, 0.84], glass: '#8fb2c0', glass2: '#6f94a2', frame: '#4a4a48', band: '#b4b0a6', bandH: 14 }, 0.9) },
+  mackBrick: { bay: 2.6, m: () => mat({ wall: '#8c4a3c', brick: 1, mortar: 'rgba(0,0,0,0.18)', win: [0.4, 0.1, 0.6, 0.8], glass: '#8fb2c0', glass2: '#6f94a2', frame: '#3c3a3a', band: '#e4e0d6', bandH: 18 }, 0.9) },
   // Nideyinan: brown brick with board-formed concrete columns
-  uniBrick: { bay: 3.6, m: () => mat({ wall: '#7a4a35', brick: 1, mortar: 'rgba(0,0,0,0.18)', win: [0.2, 0.25, 0.8, 0.76], glass: '#8fb2c0', glass2: '#6f94a2', frame: '#a6a299', mull: 2, pier: '#b0ab9f', pierW: 12, band: '#b0ab9f' }, 0.9) },
+  uniBrick: { bay: 3.6, m: () => mat({ wall: '#76584a', brick: 1, mortar: 'rgba(0,0,0,0.18)', win: [0.2, 0.25, 0.8, 0.76], glass: '#8fb2c0', glass2: '#6f94a2', frame: '#a6a299', mull: 2, pier: '#b0ab9f', pierW: 12, band: '#b0ab9f' }, 0.9) },
   plainBrick: { bay: 4, m: () => mat({ wall: '#8a4b3a', brick: 1, win: [0.46, 0.4, 0.54, 0.46], glass: '#8a4b3a', frame: null }) },
 };
 
@@ -104,7 +118,7 @@ function buildBuilding(b, spec, bucket) {
   const ring = b.outer.slice();
   if (ring.length > 2 && ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1]) ring.pop();
   const ccw = signedArea(ring) > 0; // x,z area sign; outward normal flips by this
-  const levels = b.levels || Math.round(b.height / 4);
+  const levels = spec.levels || b.levels || Math.round(b.height / 4);
   const H = b.height, fh = H / levels;
   const edges = ring.map((p, i) => { const q = ring[(i + 1) % ring.length]; const dx = q[0] - p[0], dz = q[1] - p[1]; return { i, p, q, len: Math.hypot(dx, dz), dx, dz }; });
   const longest = [...edges].sort((a, b) => b.len - a.len);
@@ -120,8 +134,11 @@ function buildBuilding(b, spec, bucket) {
     const fu = F[upKey], fg = F[gfKey];
     // snap bay count so panes align to the edge
     const nu = Math.max(1, Math.round(e.len / fu.bay)), ng = Math.max(1, Math.round(e.len / fg.bay));
-    addTo(bucket, 'f:' + gfKey, wallQuad(e.p, e.q, 0, fh, ng, 0, 1, flip));
-    if (levels > 1) addTo(bucket, 'f:' + upKey, wallQuad(e.p, e.q, fh, H, nu, 0, levels - 1, flip));
+    const topKey = typeof sel === 'string' ? null : sel.top;
+    const lowN = Math.min(spec.lowFloors ?? 1, levels), topN = topKey && levels > lowN + 1 ? 1 : 0, midN = levels - lowN - topN;
+    addTo(bucket, 'f:' + gfKey, wallQuad(e.p, e.q, 0, lowN * fh, ng, 0, lowN, flip));
+    if (midN > 0) addTo(bucket, 'f:' + upKey, wallQuad(e.p, e.q, lowN * fh, (lowN + midN) * fh, nu, 0, midN, flip));
+    if (topN) addTo(bucket, 'f:' + topKey, wallQuad(e.p, e.q, (levels - 1) * fh, H, Math.max(1, Math.round(e.len / F[topKey].bay)), 0, 1, flip));
   }
   // roof
   const shape = new THREE.Shape(ring.map(([x, z]) => new THREE.Vector2(x, -z)));
@@ -145,12 +162,14 @@ function buildBuilding(b, spec, bucket) {
     }
   });
   // glazed entrance bays (doors + canopy) on the longest faces
+  // spec.entrances = [[edgeIndex, t], ...] (from path adjacency + photos); fallback = longest faces
   const nE = spec.entr ?? 3;
-  longest.filter(e => e.len > 9).slice(0, nE).forEach((e, k) => {
-    const t = 0.5, o = outward(e, ctx2, t, 0.12);
+  const entr = spec.entrances ? spec.entrances.map(([i, t]) => [edges[i], t]) : longest.filter(e => e.len > 9).slice(0, nE).map(e => [e, 0.5]);
+  entr.forEach(([e, t], k) => {
+    const o = outward(e, ctx2, t, 0.12);
     addTo(bucket, 'door', box(3.6, 3.0, 0.2, o.x, 0, o.z, o.ang));
     addTo(bucket, 'doorFrame', box(4.0, 0.5, 0.35, o.x, 3.0, o.z, o.ang));
-    if (k > 0) canopy(e, ctx2, bucket, t, 6, 2.8, 3.6);
+    if (k > 0 || spec.entrances) canopy(e, ctx2, bucket, t, 6, 2.8, 3.6);
   });
   if (spec.extras) spec.extras(ctx2, bucket);
   return ctx2;
@@ -178,38 +197,54 @@ function canopy(e, ctx2, bucket, t, w, depth, y) {
 
 // ---------- building specs ----------
 const SPECS = {
-  nicol: { // Hariri Pontarini 2021: glass between vertical concrete fins; skylit central atrium
-    facade: () => ({ up: 'fin', gf: 'fin' }),
+  nicol: { // Hariri Pontarini 2021: glass between vertical bronze-toned fins; skylit central atrium (photo: nicol-building-800x600-1)
+    facade: () => ({ up: 'fin', gf: 'finGf' }),
+    lowFloors: 2, // glazed two-storey base
+    entrances: [[0, 0.5]], // SE end, on the campus walk
     mech: [[0, 0, 10, 3.5, 7]],
     extras: (c, bk) => {
       let cx = 0, cz = 0; c.ring.forEach(p => { cx += p[0]; cz += p[1]; }); cx /= c.ring.length; cz /= c.ring.length;
       for (const [dx, dz] of [[0, 0], [-6, 6], [6, -6], [-8, 0], [8, 0]]) if (pointIn(c.ring, cx + dx - 6, cz + dz - 12) && pointIn(c.ring, cx + dx + 6, cz + dz + 12)) { addTo(bk, 'skylight', box(10, 0.6, 22, cx + dx, c.H, cz + dz)); break; }
-      canopy(c.longest[0], c, bk, 0.5, 9, 3.5, 4.4);
     },
   },
-  richcraft: { // unverified details: restrained brick + glass, river-facing glazing
-    facade: (e, c) => e === c.longest[0] ? { up: 'glassWarm', gf: 'shop' } : { up: 'brickRed', gf: 'brickRed' },
+  richcraft: { // photos: RichcraftHall_Carleton_2019, Carleton_University_s_Richcraft_Hall, richcraft-hall-800x600-1
+    // blue-green curtain wall on the river-facing (SW) faces, dark grey brick wings, louvred top storey under a cantilevered slab
+    levels: 7, // 6 occupied + penthouse; LiDAR 33.5 m
+    facade: (e) => [2, 4, 29].includes(e.i) ? { up: 'rcGlass', gf: 'shop', top: 'darkLouver' } : { up: 'rcBrick', gf: 'rcBrick', top: 'darkLouver' },
+    entrances: [[2, 0.14]], // under the cantilever where glass meets the brick wing
     mech: [[0, 0, 9, 3.2, 6], [-12, 6, 6, 2.6, 5]],
+    extras: (c, bk) => { // projecting roof slab
+      for (const e of c.edges) {
+        if (e.len < 3) continue;
+        const o = outward(e, c, 0.5, 0.7);
+        addTo(bk, 'slab', box(e.len + 0.6, 1.1, 1.8, o.x, c.H - 0.5, o.z, o.ang));
+      }
+    },
   },
-  canal: { // unverified: glass-dominant block above canal
-    facade: () => ({ up: 'glass', gf: 'glass' }),
+  canal: { // photos: canal-building-800x600-1, Canal-Carleton-may: grey-blue glass base, purple-brown brick ribbon windows, grey metal-panel top
+    levels: 7,
+    lowFloors: 2,
+    facade: () => ({ up: 'canalBrick', gf: 'glassLight', top: 'metalTop' }),
+    entrances: [[3, 0.7]],
     mech: [[0, 0, 10, 3.5, 8]],
   },
-  unicentre: { // 1970 brown brick + board-formed concrete; 2000s glazed atrium over old laneway
-    facade: (e, c) => ({ up: 'uniBrick', gf: e === c.longest[0] ? 'shop' : 'uniBrick' }),
+  unicentre: { // 1970 brown-grey brick + board-formed concrete; glass storefront ground floor (photo: nideyinan-800x600-1)
+    facade: (e, c) => ({ up: 'uniBrick', gf: (e === c.longest[0] || e.i === 34) ? 'shop' : 'uniBrick' }),
+    entrances: [[34, 0.5], [35, 0.5]],
     mech: [[0, 0, 8, 2.8, 6]],
     extras: (c, bk) => {
       let cx = 0, cz = 0; c.ring.forEach(p => { cx += p[0]; cz += p[1]; }); cx /= c.ring.length; cz /= c.ring.length;
       if (pointIn(c.ring, cx, cz)) addTo(bk, 'skylight', box(5, 0.6, 18, cx + 8, c.H, cz - 3));
-      canopy(c.longest[0], c, bk, 0.5, 10, 3.5, 4.2);
     },
   },
-  mackenzie: { // 1964: iron-spot brick, wide concrete slab edges, narrow vertical windows
+  mackenzie: { // 1964: red-brown brick, wide white concrete slab edges, narrow vertical windows (photo: mackenzie-800x600-1)
     facade: () => ({ up: 'mackBrick', gf: 'mackBrick' }),
+    entrances: [[48, 0.5], [41, 0.5]],
     mech: [[0, 0, 12, 4, 8], [20, 8, 7, 3, 5]],
   },
-  minto: { // unverified: restrained glass + brick
-    facade: (e, c) => e === c.longest[0] ? { up: 'metal', gf: 'shop' } : { up: 'brickRed', gf: 'brickRed' },
+  minto: { // photos: MintoCASE_Carleton_2019, minto-thumb: dark tinted glass grid + dark brown-grey brick, ribbon windows
+    facade: (e) => e.i === 27 || e.i === 24 ? { up: 'darkGlass', gf: 'darkGlass' } : { up: 'mintoBrick', gf: 'mintoBrick' },
+    entrances: [[27, 0.5]],
     mech: [[0, 0, 9, 3.2, 6]],
   },
 };
@@ -225,7 +260,7 @@ export function build(ctx) {
   }
   const fixed = {
     roof: plain(0x5a5d60, 0.95), trim: plain(0xc9c6bf, 0.9), mech: plain(0x8d9094, 0.8, 0.2),
-    mechTop: plain(0x5a5d60, 0.9), skylight: plain(0x9fc3cf, 0.2, 0.3), door: plain(0xa9cad6, 0.15, 0.2), doorFrame: plain(0x4a5560, 0.5, 0.3), canopy: plain(0x4a5560, 0.5, 0.3),
+    mechTop: plain(0x5a5d60, 0.9), skylight: plain(0x9fc3cf, 0.2, 0.3), door: plain(0xa9cad6, 0.15, 0.2), doorFrame: plain(0x4a5560, 0.5, 0.3), canopy: plain(0x4a5560, 0.5, 0.3), slab: plain(0x7d7a76, 0.8, 0.1),
   };
   const group = new THREE.Group(); group.name = 'landmarks-east';
   for (const [key, geos] of bucket) {

@@ -16,7 +16,8 @@ in `index.html` (the claude.ai artifact CSP allows cdn.jsdelivr.net/npm and noth
 
 ## Run
 ```
-python -I tools/build_data.py      # osm_raw.json + overrides.json -> data/campus.json
+python -I tools/ottawa_lod1.py     # (only if re-downloaded) City of Ottawa LOD1 DXF -> data/ottawa_lod1.json
+python -I tools/build_data.py      # osm_raw.json + overrides.json + ottawa_lod1.json -> data/campus.json
 python -I tools/serve.py            # no-cache dev server, then open http://localhost:8173
 ```
 Debug URL params: `?fly` (noclip flight), `?at=x,z` (spawn position), `?shot=name` (named camera, see main.js),
@@ -31,6 +32,12 @@ Building fields also include `material`, `colour`, `roofColour` (from overrides/
 - `roads[]`: {kind (OSM highway or waterway_*), width, pts, bridge, layer, surface}
 - `areas[]`: {kind: grass|wood|water|parking|pitch|pool|wetland|construction|railway|platform, outer, holes}
 - `rail[]` (O-Train Line 2), `trees[]` [[x,z]] (2204 real tree positions), `treeRows[]`.
+- Heights: override > OSM height tag > **City of Ottawa 3D Buildings LOD1** (2020 LiDAR max height, matched by
+  footprint; `heightSrc` = override|osm|lod1|levels). Ottawa blocks often merge whole complexes, so a merged block
+  only caps a building's height. Credit "Contains information licensed under the Open Government Licence – City of
+  Ottawa" must stay in index.html/README. Overrides may also set `windows` (none|ribbon|punched|curtain|deck).
+- Reference photos live in `ref/` (gitignored): `ref/carleton/` = carleton.ca photos (copyrighted: reference only,
+  never commit or use as textures); `ref/commons/` = Wikimedia Commons (licences in credits.json).
 - **Fix heights/levels/styles in `data/overrides.json`** (keyed by building name or `way/<id>`), then
   rerun build_data.py. Never hand-edit campus.json.
 

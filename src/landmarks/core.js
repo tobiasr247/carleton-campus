@@ -145,9 +145,9 @@ function glassRect(g, x, y, w, h, c0 = '#5d6f7a', c1 = '#2e3a42') {
 
 // Dunton: bronze-tinted glass between mullions, one bay x one floor
 const bronzeTex = () => tex(128, 128, (g, w, h) => {
-  g.fillStyle = "#6a5842"; g.fillRect(0, 0, w, h);
-  glassRect(g, 3, 2, w - 6, h - 4, "#b59a74", "#7d6a4e");
-  g.fillStyle = "#5a4733"; g.fillRect(0, 0, 3, h); g.fillRect(w - 3, 0, 3, h); g.fillRect(0, h - 3, w, 3);
+  g.fillStyle = "#171d29"; g.fillRect(0, 0, w, h);
+  glassRect(g, 2, 2, w - 4, h - 4, "#2c3c52", "#141b27");
+  g.fillStyle = "#0f141d"; g.fillRect(0, 0, 2, h); g.fillRect(w - 2, 0, 2, h); g.fillRect(0, h - 3, w, 3);
 });
 // (old) concrete grid
 const duntonTex = () => tex(256, 256, (g, w, h) => {
@@ -170,22 +170,9 @@ const groundTex = (conc = '#a9a69d') => tex(256, 256, (g, w, h) => {
   g.fillRect(w * 0.33 - 4, 0, 8, h); g.fillRect(w * 0.66 - 4, 0, 8, h);
   g.fillStyle = '#3a4147'; g.fillRect(0, h * 0.48, w, 3);
 });
-const libraryTex = () => tex(256, 256, (g, w, h) => {
-  g.fillStyle = '#8c4d3b'; g.fillRect(0, 0, w, h);
-  for (let y = 0; y < h; y += 8) {                                                               // brick courses
-    g.fillStyle = `rgba(40,15,10,0.10)`; g.fillRect(0, y, w, 1);
-    for (let x = (y / 8) % 2 ? 0 : 8; x < w; x += 16) g.fillRect(x, y, 1, 8);
-  }
-  speckle(g, w, h, 900, '30,10,5', 0.12); speckle(g, w, h, 500, '200,120,90', 0.10);
-  g.fillStyle = '#b8b4aa'; g.fillRect(0, h * 0.86, w, h * 0.14);                                 // slab edge
-  g.fillStyle = '#a29f96'; g.fillRect(0, h * 0.84, w, 3);
-  glassRect(g, w * 0.03, h * 0.18, w * 0.94, h * 0.5, '#6f8f9c', '#34424b');
-  g.fillStyle = '#2e353a'; g.fillRect(w * 0.5 - 2, h * 0.18, 4, h * 0.5);
-  g.fillRect(w * 0.03, h * 0.18, w * 0.94, 3);
-});
 const curtainTex = () => tex(128, 256, (g, w, h) => {
-  g.fillStyle = '#46525c'; g.fillRect(0, 0, w, h);
-  glassRect(g, 3, 4, w - 6, h * 0.8, '#9fc0cc', '#4d6e7c');
+  g.fillStyle = '#3a4a54'; g.fillRect(0, 0, w, h);
+  glassRect(g, 3, 4, w - 6, h * 0.8, '#6f9fb4', '#2f5568');
   glassRect(g, 3, h * 0.84, w - 6, h * 0.14, '#3f5560', '#2d3d46');
   g.fillStyle = 'rgba(255,255,255,0.14)'; g.fillRect(3, h * 0.35, w - 6, 3);
 });
@@ -199,6 +186,22 @@ const louvreTex = () => tex(128, 128, (g, w, h) => {
   g.fillStyle = '#aaa79e'; g.fillRect(0, 0, w, h);
   speckle(g, w, h, 200, '60,55,45', 0.07);
   for (let y = 12; y < h - 8; y += 12) { g.fillStyle = '#3f4346'; g.fillRect(10, y, w - 20, 6); g.fillStyle = '#c9c6bd'; g.fillRect(10, y + 6, w - 20, 1); }
+});
+// Dunton crown: dark vertical vent slots
+const ventTex = () => tex(128, 128, (g, w, h) => {
+  g.fillStyle = '#1d1f24'; g.fillRect(0, 0, w, h);
+  for (let x = 6; x < w - 6; x += 16) { g.fillStyle = '#3a3d44'; g.fillRect(x, 8, 9, h - 16); g.fillStyle = '#0c0d10'; g.fillRect(x + 2, 8, 5, h - 16); }
+});
+// MacOdrum core: pale metal cladding with horizontal reveals + ribbon windows
+const libraryTex = () => tex(256, 256, (g, w, h) => {
+  g.fillStyle = '#c7cacd'; g.fillRect(0, 0, w, h);
+  for (let y = 0; y < h; y += h / 8) { g.fillStyle = 'rgba(70,75,80,0.35)'; g.fillRect(0, y, w, 2); }
+  g.fillStyle = 'rgba(70,75,80,0.18)'; g.fillRect(w * 0.5 - 1, 0, 2, h);
+  speckle(g, w, h, 300, '60,65,70', 0.05);
+  g.fillStyle = '#6a6f74'; g.fillRect(w * 0.06 - 3, h * 0.28 - 3, w * 0.78 + 6, h * 0.34 + 6);   // window frame
+  glassRect(g, w * 0.06, h * 0.28, w * 0.78, h * 0.34, '#7f9aa4', '#41555f');
+  g.fillStyle = '#6a6f74'; g.fillRect(w * 0.33, h * 0.28, 3, h * 0.34);
+  g.fillRect(w * 0.58, h * 0.28, 3, h * 0.34);
 });
 const paverTex = () => tex(128, 128, (g, w, h) => {
   g.fillStyle = '#bdbab2'; g.fillRect(0, 0, w, h);
@@ -227,8 +230,9 @@ export function build(ctx) {
   const M = {
     bronze: std({ map: bronzeTex(), roughness: 0.3, metalness: 0.3 }),
     lobby: std({ map: lobbyTex(), roughness: 0.2, metalness: 0.3 }),
-    bronzeDk: std({ color: 0x4a3a2a }),
-    ironBrick: std({ color: 0x6b4a3a }),
+    bronzeDk: std({ color: 0x222831 }),
+    ironBrick: std({ color: 0x5b3d2e }),
+    vent: std({ map: ventTex() }),
     dPod: std({ map: groundTex('#a39f96') }),
     lib: std({ map: libraryTex() }),
     libGnd: std({ map: groundTex('#b4b0a6') }),
@@ -280,29 +284,16 @@ export function build(ctx) {
     // four big iron-spot brick corner piers
     const PS = 6.0;
     for (const [su, sv] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
-      piers.push(obbBox(o, su * (o.hu - PS / 2 + 0.5), sv * (o.hv - PS / 2 + 0.5), 0, PS, PS, topH + 0.6));
+      piers.push(obbBox(o, su * (o.hu - PS / 2 + 0.5), sv * (o.hv - PS / 2 + 0.5), 0, PS, PS, topH + crownH));
     }
     add(piers.map(strip), M.ironBrick);
-    // open screened crown: posts, rails, inner plant core
-    const cr = [], core = [];
-    const cRing = obbRing(o, 0.97, 0.97, -0.2);
-    for (let k = 0; k <= 4; k++) {
-      cr.push(...[[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([su, sv]) => null)); // placeholder keeps loop simple
-    }
-    cr.length = 0;
-    const hu = o.hu - 0.6, hv = o.hv - 0.6;
-    const nU = Math.round(hu * 2 / 3.4), nV = Math.round(hv * 2 / 3.4);
-    for (let i = 0; i <= nU; i++) for (const sv of [-1, 1]) cr.push(obbBox(o, -hu + (2 * hu * i) / nU, sv * hv, topH, 0.35, 0.35, crownH));
-    for (let i = 1; i < nV; i++) for (const su of [-1, 1]) cr.push(obbBox(o, su * hu, -hv + (2 * hv * i) / nV, topH, 0.35, 0.35, crownH));
-    for (const [y, th] of [[topH + 0.1, 0.5], [topH + crownH / 2, 0.25], [topH + crownH - 0.3, 0.45]]) {
-      cr.push(obbBox(o, 0, hv, y, hu * 2, 0.35, th), obbBox(o, 0, -hv, y, hu * 2, 0.35, th), obbBox(o, hu, 0, y, 0.35, hv * 2, th), obbBox(o, -hu, 0, y, 0.35, hv * 2, th));
-    }
-    cr.push(obbBox(o, 0, 0, topH + crownH - 0.3, hu * 2, hv * 2, 0.3));
-    add(cr.map(strip), M.concrete);
-    core.push(obbBox(o, 0, 0, topH, hu * 1.2, hv * 1.1, crownH * 0.8), obbBox(o, hu * 0.3, 0, topH + crownH, hu * 0.5, hv * 0.4, 2.2));
-    core.push(cyl(...obbPt(o, -hu * 0.3, hv * 0.2), topH + crownH, 0.1, 9, 6));
-    add(core.map(strip), M.louvre);
-    add([cap(ring, topH + 0.01)], M.roof, false);
+    // crown: dark vent-slot band between the brick piers, flat roof, antenna mast
+    const cRing = obbRing(o, 1, 1, -0.5);
+    add([walls(cRing, topH, topH + crownH, 1.7, crownH)], M.vent);
+    add([cap(ring, topH + crownH)], M.roof, false);
+    const core = [obbBox(o, o.hu * 0.2, 0, topH + crownH, o.hu * 0.5, o.hv * 0.4, 2.2), cyl(...obbPt(o, -o.hu * 0.3, o.hv * 0.2), topH + crownH, 0.14, 12, 6)];
+    core.push(obbBox(o, -o.hu * 0.3, o.hv * 0.2, topH + crownH + 8, 1.6, 0.2, 0.2), obbBox(o, -o.hu * 0.3, o.hv * 0.2, topH + crownH + 11, 1.1, 0.2, 0.2));
+    add(core.map(strip), M.metal);
     // glass lobby base on a low plinth
     const podRing = obbRing(o, 1, 1, G);
     add([walls(podRing, 0.9, lobbyH, 3.2, 3.1)], M.lobby);

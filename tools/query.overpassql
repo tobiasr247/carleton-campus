@@ -11,6 +11,14 @@
   way["leisure"](45.3790,-75.7045,45.3930,-75.6850);
   way["amenity"="parking"](45.3790,-75.7045,45.3930,-75.6850);
   way["railway"](45.3790,-75.7045,45.3930,-75.6850);
+  way["barrier"](45.3790,-75.7045,45.3930,-75.6850);
+  way["man_made"](45.3790,-75.7045,45.3930,-75.6850);
+  way["natural"="cliff"](45.3790,-75.7045,45.3930,-75.6850);
+  node["entrance"](45.3790,-75.7045,45.3930,-75.6850);
+  node["amenity"~"bench|bicycle_parking|waste_basket|drinking_water"](45.3790,-75.7045,45.3930,-75.6850);
+  node["leisure"="picnic_table"](45.3790,-75.7045,45.3930,-75.6850);
+  node["highway"~"street_lamp|crossing|elevator"](45.3790,-75.7045,45.3930,-75.6850);
+  node["barrier"~"bollard|gate"](45.3790,-75.7045,45.3930,-75.6850);
   node["natural"="tree"](45.3790,-75.7045,45.3930,-75.6850);
 );
 out body;
