@@ -2,7 +2,7 @@
 
 A walkable 3D version of Carleton University in Ottawa that runs in your browser. Walk around the campus in first person on a fall afternoon.
 
-**Play:** https://tobiasrussell05.github.io/carleton-campus/
+**Play:** https://tobiasr247.github.io/carleton-campus/
 
 ![The quad by MacOdrum Library](docs/img/quad.png)
 
