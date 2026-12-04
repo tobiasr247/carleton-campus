@@ -1,0 +1,213 @@
+"""Convert data/osm_raw.json (Overpass dump) -> data/campus.json for the game.
+
+Run:  python -I tools/build_data.py
+Coordinates: metres, x = east, z = south (Three.js: north is -z), origin = ORIGIN below.
+Rings are lists of [x, z]; not closed (last != first). Outer rings are CCW in (x, -z) space
+(i.e. CCW on a north-up map), holes are CW.
+Heights: overrides.json (by building name) > OSM height > OSM levels * floor height > default by kind.
+"""
+import json, math, os, sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+RAW = os.path.join(ROOT, "data", "osm_raw.json")
+OVR = os.path.join(ROOT, "data", "overrides.json")
+OUT = os.path.join(ROOT, "data", "campus.json")
+
+ORIGIN = (45.3860, -75.6960)  # lat, lon ~ centre of campus (near Library / Tory)
+KX = math.cos(math.radians(ORIGIN[0])) * 111320.0
+KZ = 110574.0
+
+
+def proj(lat, lon):
+    return [round((lon - ORIGIN[1]) * KX, 2), round(-(lat - ORIGIN[0]) * KZ, 2)]
+
+
+def num(v):
+    if v is None:
+        return None
+    try:
+        return float(str(v).split()[0].replace("m", "").replace(",", "."))
+    except ValueError:
+        return None
+
+
+def area_signed(ring):  # in (x, -z) space; >0 => CCW on north-up map
+    s = 0.0
+    for i in range(len(ring)):
+        x1, z1 = ring[i]
+        x2, z2 = ring[(i + 1) % len(ring)]
+        s += x1 * (-z2) - x2 * (-z1)
+    return s / 2
+
+
+def orient(ring, ccw=True):
+    if len(ring) > 1 and ring[0] == ring[-1]:
+        ring = ring[:-1]
+    a = area_signed(ring)
+    if (a > 0) != ccw:
+        ring = ring[::-1]
+    return ring
+
+
+def stitch(segs):
+    """Join open way node-lists into closed rings."""
+    segs = [list(s) for s in segs if len(s) > 1]
+    rings = []
+    while segs:
+        cur = segs.pop(0)
+        changed = True
+        while cur[0] != cur[-1] and changed:
+            changed = False
+            for i, s in enumerate(segs):
+                if s[0] == cur[-1]:
+                    cur += s[1:]
+                elif s[-1] == cur[-1]:
+                    cur += s[::-1][1:]
+                elif s[-1] == cur[0]:
+                    cur = s[:-1] + cur
+                elif s[0] == cur[0]:
+                    cur = s[::-1][:-1] + cur
+                else:
+                    continue
+                segs.pop(i)
+                changed = True
+                break
+        if cur[0] == cur[-1] and len(cur) >= 4:
+            rings.append(cur)
+    return rings
+
+
+ROAD_WIDTH = {
+    "trunk": 14, "trunk_link": 8, "primary": 12, "primary_link": 7, "secondary": 10,
+    "secondary_link": 7, "tertiary": 9, "unclassified": 7, "residential": 7, "service": 5,
+    "pedestrian": 6, "footway": 2.5, "path": 2, "cycleway": 2.5, "steps": 2.5, "corridor": 2.5,
+}
+
+
+def area_kind(t):
+    if t.get("natural") == "water" or t.get("waterway") in ("riverbank", "dock"):
+        return "water"
+    if t.get("leisure") == "swimming_pool":
+        return "pool"
+    if t.get("natural") in ("wood", "scrub") or t.get("landuse") == "forest":
+        return "wood"
+    if t.get("natural") == "wetland":
+        return "wetland"
+    if t.get("amenity") == "parking":
+        return "parking"
+    if t.get("leisure") in ("pitch", "stadium", "track"):
+        return "pitch"
+    if t.get("leisure") in ("park", "garden", "playground") or t.get("landuse") in ("grass", "meadow", "allotments", "farmland", "religious"):
+        return "grass"
+    if t.get("landuse") == "construction":
+        return "construction"
+    if t.get("landuse") == "railway":
+        return "railway"
+    return None
+
+
+def main():
+    raw = json.load(open(RAW, encoding="utf8"))
+    ovr = json.load(open(OVR, encoding="utf8")) if os.path.exists(OVR) else {}
+    nodes, ways = {}, {}
+    for e in raw["elements"]:
+        if e["type"] == "node":
+            nodes[e["id"]] = e
+        elif e["type"] == "way":
+            ways.setdefault(e["id"], {}).update(e)  # skel + body merge
+
+    def wpts(w):
+        return [proj(nodes[n]["lat"], nodes[n]["lon"]) for n in w.get("nodes", []) if n in nodes]
+
+    out = {"origin": {"lat": ORIGIN[0], "lon": ORIGIN[1]}, "buildings": [], "roads": [], "areas": [],
+           "rail": [], "trees": [], "treeRows": []}
+
+    for w in ways.values():
+        t = w.get("tags")
+        if not t:
+            continue
+        pts = wpts(w)
+        closed = len(w.get("nodes", [])) > 3 and w["nodes"][0] == w["nodes"][-1]
+        if "building" in t and closed:
+            kind = t["building"]
+            name = t.get("name", "")
+            o = ovr.get(name, {}) if name else {}
+            o = {**ovr.get(f"way/{w['id']}", {}), **o}
+            levels = o.get("levels", num(t.get("building:levels")))
+            if levels is None:
+                levels = {"university": 4, "dormitory": 4, "apartments": 4, "public": 2, "commercial": 2,
+                          "service": 2, "church": 2, "train_station": 1, "roof": 1, "garage": 1,
+                          "shed": 1, "hut": 1, "greenhouse": 1}.get(kind, 2)
+            floor = 3.0 if kind in ("dormitory", "apartments", "house", "detached", "terrace", "residential") else 4.0
+            h = o.get("height", num(t.get("height")))
+            if h is None:
+                h = levels * floor + (1.0 if kind in ("university", "dormitory", "public") else 0.0)
+                if kind in ("house", "detached", "terrace") and "building:levels" not in t:
+                    h = 7.5
+            minh = o.get("minHeight", num(t.get("min_height")) or 0.0)
+            if kind == "roof":
+                minh, h = max(minh, 3.0), max(h, 4.0)
+            b = {"id": w["id"], "name": name, "kind": kind, "levels": levels, "height": round(h, 1),
+                 "minHeight": round(minh, 1), "outer": orient(pts, True), "holes": [],
+                 "style": o.get("style", ""), "roof": t.get("roof:shape", "flat"),
+                 "material": o.get("material", t.get("building:material", "")),
+                 "colour": o.get("colour", t.get("building:colour", "")),
+                 "roofColour": o.get("roofColour", t.get("roof:colour", "")),
+                 "campus": kind in ("university", "dormitory", "public", "service") or bool(o)}
+            out["buildings"].append(b)
+            continue
+        if "highway" in t and t.get("area") != "yes":
+            hw = t["highway"]
+            if hw in ROAD_WIDTH:
+                out["roads"].append({"id": w["id"], "kind": hw, "name": t.get("name", ""),
+                                     "width": ROAD_WIDTH[hw], "surface": t.get("surface", ""),
+                                     "bridge": t.get("bridge") == "yes", "tunnel": t.get("tunnel", "no") != "no",
+                                     "layer": int(num(t.get("layer")) or 0), "pts": pts})
+            continue
+        if t.get("railway") in ("light_rail", "rail"):
+            out["rail"].append({"id": w["id"], "pts": pts, "tunnel": t.get("tunnel", "no") != "no",
+                                "bridge": t.get("bridge") == "yes"})
+            continue
+        if t.get("railway") == "platform" and closed:
+            out["areas"].append({"id": w["id"], "kind": "platform", "name": t.get("name", ""),
+                                 "outer": orient(pts, True), "holes": []})
+            continue
+        if t.get("natural") == "tree_row":
+            out["treeRows"].append({"id": w["id"], "pts": pts})
+            continue
+        if t.get("waterway") in ("canal", "river", "stream") and not closed:
+            out["roads"].append({"id": w["id"], "kind": "waterway_" + t["waterway"], "name": t.get("name", ""),
+                                 "width": {"canal": 30, "river": 60, "stream": 2}[t["waterway"]],
+                                 "surface": "water", "bridge": False, "tunnel": False, "layer": 0, "pts": pts})
+            continue
+        k = area_kind(t)
+        if k and closed:
+            out["areas"].append({"id": w["id"], "kind": k, "name": t.get("name", ""),
+                                 "outer": orient(pts, True), "holes": [], "sport": t.get("sport", "")})
+
+    for e in raw["elements"]:
+        if e["type"] == "relation" and area_kind(e.get("tags", {})) == "water":
+            outers = [ways[m["ref"]]["nodes"] for m in e["members"]
+                      if m["type"] == "way" and m["role"] == "outer" and m["ref"] in ways]
+            inners = [ways[m["ref"]]["nodes"] for m in e["members"]
+                      if m["type"] == "way" and m["role"] == "inner" and m["ref"] in ways]
+            for r in stitch(outers):
+                ring = [proj(nodes[n]["lat"], nodes[n]["lon"]) for n in r if n in nodes]
+                out["areas"].append({"id": e["id"], "kind": "water", "name": e["tags"].get("name", ""),
+                                     "outer": orient(ring, True),
+                                     "holes": [orient([proj(nodes[n]["lat"], nodes[n]["lon"]) for n in h if n in nodes], False)
+                                               for h in stitch(inners)]})
+        if e["type"] == "node" and e.get("tags", {}).get("natural") == "tree":
+            out["trees"].append(proj(e["lat"], e["lon"]))
+
+    xs = [p[0] for b in out["buildings"] for p in b["outer"]]
+    zs = [p[1] for b in out["buildings"] for p in b["outer"]]
+    out["bounds"] = {"minX": min(xs), "maxX": max(xs), "minZ": min(zs), "maxZ": max(zs)}
+    json.dump(out, open(OUT, "w", encoding="utf8"), separators=(",", ":"), ensure_ascii=False)
+    print(f"buildings {len(out['buildings'])} roads {len(out['roads'])} areas {len(out['areas'])} "
+          f"rail {len(out['rail'])} trees {len(out['trees'])} -> {os.path.getsize(OUT)//1024} KB")
+    print("bounds", out["bounds"])
+
+
+if __name__ == "__main__":
+    main()

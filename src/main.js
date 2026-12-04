@@ -1,0 +1,122 @@
+// Orchestrator-owned. Boots renderer, loads data, builds each world module, runs the loop.
+import * as THREE from 'three';
+import * as player from './player.js';
+
+const params = new URLSearchParams(location.search);
+const loadmsg = document.getElementById('loadmsg');
+const errBox = document.getElementById('errors');
+function reportError(where, e) {
+  console.error(where, e);
+  errBox.style.display = 'block';
+  errBox.textContent += `${where}: ${e && e.message || e}\n`;
+}
+
+// Named camera positions for screenshots / QA: ?shot=name  (pos [x,y,z], look [x,y,z])
+export const SHOTS = {
+  // Campus core is around (-150, 300): Library (-299,457), Dunton (-259,367), Nideyinàn (-147,292),
+  // Richcraft (-13,400), Canal (-194,201), Nicol (-63,191), Mackenzie (-142,139), Minto (-85,79).
+  overview:  { pos: [-650, 320, 900], look: [-150, 0, 300] },
+  quad:      { pos: [-340, 1.7, 400], look: [-180, 15, 380] },
+  dunton:    { pos: [-430, 70, 230], look: [-259, 40, 367] },
+  library:   { pos: [-380, 14, 540], look: [-299, 8, 457] },
+  east:      { pos: [150, 90, 40], look: [-90, 10, 220] },
+  unicentre: { pos: [-60, 25, 330], look: [-147, 8, 292] },
+  richcraft: { pos: [60, 20, 470], look: [-13, 10, 400] },
+  north:     { pos: [-150, 180, -500], look: [-150, 0, 300] },
+};
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: params.has('shot') });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.getElementById('app').appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.1, 4000);
+camera.position.set(0, 1.7, 40);
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+const updaters = [];
+const ctx = {
+  THREE, scene, camera, renderer, params,
+  data: null,
+  colliders: player.createColliders(),
+  onUpdate: (fn) => updaters.push(fn),
+  ui: { toast: () => {} },   // ui.js replaces/extends this
+};
+window.__campus = ctx; // debug handle
+
+// Order matters a little: sky first (lights), player last (needs colliders filled).
+const MODULES = ['./sky.js', './ground.js', './buildings.js', './landmarks/core.js',
+  './landmarks/east.js', './trees.js', './ui.js'];
+
+// Dynamic imports occasionally fail on a busy/flaky server; retry with a cache-busting query.
+async function importRetry(path, tries = 3) {
+  for (let i = 0; ; i++) {
+    try { return await import(i ? `${path}?r=${i}` : path); }
+    catch (e) { if (i >= tries - 1) throw e; await new Promise(r => setTimeout(r, 400 * (i + 1))); }
+  }
+}
+
+async function boot() {
+  loadmsg.textContent = 'Loading map data…';
+  const res = await fetch('data/campus.json');
+  ctx.data = await res.json();
+  ctx.claimed = new Set();
+  for (const p of ['./landmarks/core.js', './landmarks/east.js']) {
+    try { (await import(p)).claims?.forEach(c => ctx.claimed.add(c)); } catch (e) { reportError(p, e); }
+  }
+  for (const path of MODULES) {
+    loadmsg.textContent = `Building ${path.replace('./', '').replace('.js', '')}…`;
+    await new Promise(r => setTimeout(r)); // let the message paint
+    try {
+      const mod = await importRetry(path);
+      if (mod.build) await mod.build(ctx);
+    } catch (e) { reportError(path, e); }
+  }
+  try { await player.build(ctx); } catch (e) { reportError('./player.js', e); }
+
+  // ?shot=custom&cam=x,y,z,lookX,lookY,lookZ for arbitrary viewpoints
+  const cam = params.get('cam')?.split(',').map(Number);
+  const shot = cam && cam.length === 6 ? { pos: cam.slice(0, 3), look: cam.slice(3) } : SHOTS[params.get('shot')];
+  if (shot) {
+    camera.position.set(...shot.pos);
+    camera.lookAt(...shot.look);
+  }
+  document.getElementById('loading').style.display = 'none';
+
+  const clock = new THREE.Clock();
+  renderer.setAnimationLoop(() => {
+    const dt = Math.min(clock.getDelta(), 0.05);
+    const t = clock.elapsedTime;
+    for (const fn of updaters) {
+      try { fn(dt, t); } catch (e) { reportError('update', e); updaters.splice(updaters.indexOf(fn), 1); }
+    }
+    renderer.render(scene, camera);
+  });
+  window.__ready = true; // headless screenshot hook
+  if (params.has('stats')) { // ?stats: draw calls / triangles / fps overlay (top-left)
+    const box = document.createElement('div');
+    box.style.cssText = 'position:fixed;left:8px;top:8px;z-index:70;background:#000a;color:#0f0;font:12px monospace;padding:4px 6px';
+    document.body.appendChild(box);
+    let frames = 0, last = performance.now();
+    ctx.onUpdate(() => {
+      frames++;
+      const now = performance.now();
+      if (now - last > 500) {
+        const i = renderer.info.render;
+        box.textContent = `fps ${(frames * 1000 / (now - last)).toFixed(0)} · calls ${i.calls} · tris ${(i.triangles / 1e3).toFixed(0)}k`;
+        frames = 0; last = now;
+      }
+    });
+  }
+}
+boot().catch(e => reportError('boot', e));

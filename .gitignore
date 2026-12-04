@@ -1,0 +1,6 @@
+# raw Overpass dump (regenerate with tools/query.overpassql) and QA screenshots
+data/osm_raw.json
+docs/shots/
+.claude/settings.local.json
+__pycache__/
+*.pyc

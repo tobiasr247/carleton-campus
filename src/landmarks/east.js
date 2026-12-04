@@ -1,0 +1,244 @@
+// A7: east/south landmarks - Nicol, Richcraft, Canal, Nideyinan (unicentre), Mackenzie, Minto CASE.
+// Built on the real OSM footprints. Facades = per-edge quads with shared canvas textures (1 tile = 1 bay x 1 floor).
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+
+export const claims = ['nicol', 'richcraft', 'canal', 'unicentre', 'mackenzie', 'minto'];
+
+// ---------- textures (cached, shared) ----------
+const texCache = new Map();
+function tile(o) {
+  const key = JSON.stringify(o);
+  if (texCache.has(key)) return texCache.get(key);
+  const S = 128, W = o.w || S, H = o.h || S;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d');
+  g.fillStyle = o.wall; g.fillRect(0, 0, W, H);
+  if (o.brick) { // mortar courses
+    g.strokeStyle = o.mortar || 'rgba(0,0,0,0.13)'; g.lineWidth = 1;
+    for (let y = 0; y < H; y += 5) { g.beginPath(); g.moveTo(0, y + .5); g.lineTo(W, y + .5); g.stroke(); }
+    for (let y = 0, r = 0; y < H; y += 5, r++) for (let x = (r % 2) * 8; x < W; x += 16) { g.beginPath(); g.moveTo(x + .5, y); g.lineTo(x + .5, y + 5); g.stroke(); }
+  }
+  // window rect in fractions (x0,y0,x1,y1)
+  const [x0, y0, x1, y1] = o.win.map((v, i) => v * (i % 2 ? H : W));
+  if (o.frame) { g.fillStyle = o.frame; g.fillRect(x0 - 2, y0 - 2, x1 - x0 + 4, y1 - y0 + 4); }
+  const gr = g.createLinearGradient(0, y0, 0, y1);
+  gr.addColorStop(0, o.glass); gr.addColorStop(1, o.glass2 || o.glass);
+  g.fillStyle = gr; g.fillRect(x0, y0, x1 - x0, y1 - y0);
+  g.fillStyle = 'rgba(255,255,255,0.14)'; // sky reflection streak
+  g.beginPath(); g.moveTo(x0, y1); g.lineTo(x0 + (x1 - x0) * .45, y0); g.lineTo(x0 + (x1 - x0) * .65, y0); g.lineTo(x0 + (x1 - x0) * .2, y1); g.fill();
+  if (o.mull) { // vertical mullions (n sub-panes) + transom
+    g.fillStyle = o.frame || '#3b4650';
+    const n = o.mull;
+    for (let i = 1; i < n; i++) g.fillRect(x0 + (x1 - x0) * i / n - 1, y0, 2, y1 - y0);
+    if (o.transom) g.fillRect(x0, y0 + (y1 - y0) * o.transom - 1, x1 - x0, 2);
+    g.fillRect(x0 - 1, y0, 2, y1 - y0); g.fillRect(x1 - 1, y0, 2, y1 - y0);
+  }
+  if (o.sill) { g.fillStyle = o.sill; g.fillRect(x0 - 3, y1, x1 - x0 + 6, 3); }
+  if (o.pier) { g.fillStyle = o.pier; g.fillRect(0, 0, o.pierW || 10, H); g.fillRect(W - (o.pierW || 10), 0, o.pierW || 10, H); }
+  if (o.band) { g.fillStyle = o.band; g.fillRect(0, H - (o.bandH || 5), W, o.bandH || 5); }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4; t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter;
+  texCache.set(key, t); return t;
+}
+const matCache = new Map();
+function mat(o, rough = 0.85, metal = 0) {
+  const key = JSON.stringify(o) + rough;
+  if (!matCache.has(key)) matCache.set(key, new THREE.MeshStandardMaterial({ map: tile(o), roughness: rough, metalness: metal }));
+  return matCache.get(key);
+}
+const plain = (hex, rough = 0.9, metal = 0) => {
+  const key = 'p' + hex + rough + metal;
+  if (!matCache.has(key)) matCache.set(key, new THREE.MeshStandardMaterial({ color: hex, roughness: rough, metalness: metal }));
+  return matCache.get(key);
+};
+
+// facade types: bay width (m) and material
+const F = {
+  // glass curtain wall: full-width panes, dark spandrel at floor bottom
+  glass: { bay: 1.5, m: () => mat({ wall: '#5d6b75', win: [0.03, 0.04, 0.97, 0.74], glass: '#a9cad6', glass2: '#7fa3b0', mull: 1, frame: '#4a5560', band: '#4a5560' }, 0.25, 0.15) },
+  glassWarm: { bay: 1.5, m: () => mat({ wall: '#59606a', win: [0.03, 0.04, 0.97, 0.78], glass: '#a9cad6', glass2: '#7fa3b0', mull: 1, frame: '#5b6670', band: '#5b6670' }, 0.3, 0.1) },
+  // storefront / ground-floor glazing (full height)
+  shop: { bay: 3, m: () => mat({ wall: '#6c7a84', win: [0.04, 0.08, 0.96, 0.96], glass: '#a9cad6', glass2: '#7fa3b0', mull: 2, transom: 0.3, frame: '#4a5560' }, 0.3, 0.15) },
+  shopBrick: { bay: 4, m: () => mat({ wall: '#8a4b3a', brick: 1, win: [0.14, 0.08, 0.86, 0.96], glass: '#a9cad6', glass2: '#7fa3b0', mull: 2, transom: 0.3, frame: '#4a5560', pier: '#b4b0a6', pierW: 10 }, 0.4, 0.05) },
+  // brick with punched windows
+  brick: { bay: 3.2, m: () => mat({ wall: '#8a4b3a', brick: 1, win: [0.22, 0.22, 0.78, 0.80], glass: '#8fb2c0', glass2: '#6f94a2', frame: '#cfc8b8', mull: 2, sill: '#b4b0a6' }) },
+  brickRed: { bay: 3.2, m: () => mat({ wall: '#9a5a45', brick: 1, win: [0.2, 0.2, 0.8, 0.82], glass: '#8fb2c0', glass2: '#6f94a2', frame: '#6c7278', mull: 2, sill: '#c2b8a3' }) },
+  // brick with horizontal ribbon windows and stone bands
+  ribbonBrick: { bay: 3.4, m: () => mat({ wall: '#8a4b3a', brick: 1, win: [0.0, 0.3, 1.0, 0.75], glass: '#8fb2c0', glass2: '#6f94a2', frame: '#6c7278', mull: 3, band: '#c2b8a3' }) },
+  // 1960s concrete frame: piers + brick infill + recessed window
+  concrete: { bay: 3.6, m: () => mat({ wall: '#b4b0a6', win: [0.17, 0.25, 0.83, 0.74], glass: '#8fb2c0', glass2: '#6f94a2', frame: '#8f8c84', mull: 2, pier: '#a6a299', pierW: 9, band: '#9d998f' }, 0.95) },
+  concreteBrick: { bay: 3.6, m: () => mat({ wall: '#7a4535', brick: 1, mortar: 'rgba(0,0,0,0.18)', win: [0.2, 0.28, 0.8, 0.74], glass: '#8fb2c0', glass2: '#6f94a2', frame: '#b4b0a6', mull: 2, pier: '#b4b0a6', pierW: 11, band: '#b4b0a6' }) },
+  metal: { bay: 2.4, m: () => mat({ wall: '#6c7278', win: [0.08, 0.2, 0.92, 0.78], glass: '#a9cad6', glass2: '#7fa3b0', frame: '#4a5560', mull: 2, band: '#8a9096' }, 0.4, 0.3) },
+  // Nicol: glass panes separated by vertical pale concrete fins
+  fin: { bay: 1.6, m: () => mat({ wall: '#bdbab2', win: [0.14, 0.0, 0.86, 1.0], glass: '#a9cad6', glass2: '#7fa3b0', frame: '#bdbab2', mull: 1 }, 0.3, 0.1) },
+  // Mackenzie: iron-spot brick, wide concrete slab edges, narrow inset vertical windows
+  mackBrick: { bay: 2.6, m: () => mat({ wall: '#6e4435', brick: 1, mortar: 'rgba(0,0,0,0.18)', win: [0.38, 0.12, 0.62, 0.84], glass: '#8fb2c0', glass2: '#6f94a2', frame: '#4a4a48', band: '#b4b0a6', bandH: 14 }, 0.9) },
+  // Nideyinan: brown brick with board-formed concrete columns
+  uniBrick: { bay: 3.6, m: () => mat({ wall: '#7a4a35', brick: 1, mortar: 'rgba(0,0,0,0.18)', win: [0.2, 0.25, 0.8, 0.76], glass: '#8fb2c0', glass2: '#6f94a2', frame: '#a6a299', mull: 2, pier: '#b0ab9f', pierW: 12, band: '#b0ab9f' }, 0.9) },
+  plainBrick: { bay: 4, m: () => mat({ wall: '#8a4b3a', brick: 1, win: [0.46, 0.4, 0.54, 0.46], glass: '#8a4b3a', frame: null }) },
+};
+
+// ---------- helpers ----------
+const signedArea = (r) => { let a = 0; for (let i = 0; i < r.length; i++) { const [x0, z0] = r[i], [x1, z1] = r[(i + 1) % r.length]; a += x0 * z1 - x1 * z0; } return a / 2; };
+function pointIn(r, x, z) { let c = false; for (let i = 0, j = r.length - 1; i < r.length; j = i++) { const [xi, zi] = r[i], [xj, zj] = r[j]; if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) c = !c; } return c; }
+function wallQuad(p0, p1, y0, y1, uLen, v0, v1, outwardFlip) {
+  const g = new THREE.BufferGeometry();
+  const pos = [p0[0], y0, p0[1], p1[0], y0, p1[1], p1[0], y1, p1[1], p0[0], y1, p0[1]];
+  const uv = [0, v0, uLen, v0, uLen, v1, 0, v1];
+  const idx = outwardFlip ? [0, 2, 1, 0, 3, 2] : [0, 1, 2, 0, 2, 3];
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx); g.computeVertexNormals(); return g;
+}
+function box(w, h, d, x, y, z, rotY = 0) {
+  const g = new THREE.BoxGeometry(w, h, d); g.rotateY(rotY); g.translate(x, y + h / 2, z); return g;
+}
+
+function addTo(bucket, key, geo) { (bucket.get(key) || bucket.set(key, []).get(key)).push(geo); }
+
+// ---------- generic building constructor ----------
+// spec: { facade(edgeIdx, edge) -> facade key | {up, gf}, floors, gf, parapet, roof, extras(ctx2) }
+function buildBuilding(b, spec, bucket) {
+  const ring = b.outer.slice();
+  if (ring.length > 2 && ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1]) ring.pop();
+  const ccw = signedArea(ring) > 0; // x,z area sign; outward normal flips by this
+  const levels = b.levels || Math.round(b.height / 4);
+  const H = b.height, fh = H / levels;
+  const edges = ring.map((p, i) => { const q = ring[(i + 1) % ring.length]; const dx = q[0] - p[0], dz = q[1] - p[1]; return { i, p, q, len: Math.hypot(dx, dz), dx, dz }; });
+  const longest = [...edges].sort((a, b) => b.len - a.len);
+  const ctx2 = { ring, edges, longest, H, fh, levels, ccw };
+  for (const e of edges) {
+    if (e.len < 0.3) continue;
+    const sel = spec.facade(e, ctx2);
+    const upKey = typeof sel === 'string' ? sel : sel.up, gfKey = typeof sel === 'string' ? (spec.gf || upKey) : (sel.gf || upKey);
+    const flip = !ccw ? false : true; // see note: orientation determined empirically below
+    const gfOnly = levels <= 1;
+    if (e.len < 2.5) { addTo(bucket, 'plain:' + (spec.wall || '#b4b0a6'), wallQuad(e.p, e.q, 0, H, 1, 0, 1, flip)); continue; }
+    const gfCount = gfOnly ? levels : 1;
+    const fu = F[upKey], fg = F[gfKey];
+    // snap bay count so panes align to the edge
+    const nu = Math.max(1, Math.round(e.len / fu.bay)), ng = Math.max(1, Math.round(e.len / fg.bay));
+    addTo(bucket, 'f:' + gfKey, wallQuad(e.p, e.q, 0, fh, ng, 0, 1, flip));
+    if (levels > 1) addTo(bucket, 'f:' + upKey, wallQuad(e.p, e.q, fh, H, nu, 0, levels - 1, flip));
+  }
+  // roof
+  const shape = new THREE.Shape(ring.map(([x, z]) => new THREE.Vector2(x, -z)));
+  const rg = new THREE.ShapeGeometry(shape); rg.rotateX(-Math.PI / 2); rg.translate(0, H + 0.02, 0);
+  addTo(bucket, 'roof', rg);
+  // parapet + cornice
+  const par = spec.parapet ?? 0.9;
+  for (const e of edges) {
+    if (e.len < 0.5) continue;
+    const mx = (e.p[0] + e.q[0]) / 2, mz = (e.p[1] + e.q[1]) / 2, ang = -Math.atan2(e.dz, e.dx);
+    addTo(bucket, 'trim', box(e.len + 0.3, par, 0.4, mx, H, mz, ang));
+  }
+  // mechanical boxes inside the footprint
+  let cx = 0, cz = 0; ring.forEach(p => { cx += p[0]; cz += p[1]; }); cx /= ring.length; cz /= ring.length;
+  const mech = spec.mech || [[0, 0, 8, 3.2, 6], [10, 6, 5, 2.4, 4]];
+  mech.forEach(([ox, oz, w, h, d], k) => {
+    for (const [sx, sz] of [[1, 1], [-1, 1], [1, -1], [-1, -1], [0, 0]]) {
+      const x = cx + ox * (sx || 1) * (k ? 1 : 1), z = cz + oz * (sz || 1);
+      const ok = [[w, d], [-w, d], [w, -d], [-w, -d]].every(([a, c]) => pointIn(ring, x + a / 2, z + c / 2));
+      if (ok) { addTo(bucket, 'mech', box(w, h, d, x, H, z)); addTo(bucket, 'mechTop', box(w * 0.5, 0.8, d * 0.5, x, H + h, z)); break; }
+    }
+  });
+  // glazed entrance bays (doors + canopy) on the longest faces
+  const nE = spec.entr ?? 3;
+  longest.filter(e => e.len > 9).slice(0, nE).forEach((e, k) => {
+    const t = 0.5, o = outward(e, ctx2, t, 0.12);
+    addTo(bucket, 'door', box(3.6, 3.0, 0.2, o.x, 0, o.z, o.ang));
+    addTo(bucket, 'doorFrame', box(4.0, 0.5, 0.35, o.x, 3.0, o.z, o.ang));
+    if (k > 0) canopy(e, ctx2, bucket, t, 6, 2.8, 3.6);
+  });
+  if (spec.extras) spec.extras(ctx2, bucket);
+  return ctx2;
+}
+
+// outward-facing helper for canopies etc.: point at fraction t along edge, pushed outward by d
+function outward(e, ctx2, t = 0.5, d = 0) {
+  const nx = e.dz / e.len, nz = -e.dx / e.len; // right-hand normal in x,z
+  const s = ctx2.ccw ? 1 : -1; // empirically fixed by caller via check
+  let ox = nx * s, oz = nz * s;
+  const px = e.p[0] + e.dx * t, pz = e.p[1] + e.dz * t;
+  // verify outside; flip if inside
+  if (pointIn(ctx2.ring, px + ox * 1.0, pz + oz * 1.0)) { ox = -ox; oz = -oz; }
+  return { x: px + ox * d, z: pz + oz * d, nx: ox, nz: oz, ang: -Math.atan2(e.dz, e.dx) };
+}
+function canopy(e, ctx2, bucket, t, w, depth, y) {
+  const o = outward(e, ctx2, t, depth / 2 - 0.2);
+  addTo(bucket, 'canopy', box(w, 0.35, depth, o.x, y, o.z, o.ang));
+  for (const k of [-1, 1]) {
+    const px = o.x + Math.cos(o.ang) * k * (w / 2 - 0.4) + o.nx * (depth / 2 - 0.5);
+    const pz = o.z - Math.sin(o.ang) * k * (w / 2 - 0.4) + o.nz * (depth / 2 - 0.5);
+    addTo(bucket, 'canopy', box(0.3, y, 0.3, px, 0, pz));
+  }
+}
+
+// ---------- building specs ----------
+const SPECS = {
+  nicol: { // Hariri Pontarini 2021: glass between vertical concrete fins; skylit central atrium
+    facade: () => ({ up: 'fin', gf: 'fin' }),
+    mech: [[0, 0, 10, 3.5, 7]],
+    extras: (c, bk) => {
+      let cx = 0, cz = 0; c.ring.forEach(p => { cx += p[0]; cz += p[1]; }); cx /= c.ring.length; cz /= c.ring.length;
+      for (const [dx, dz] of [[0, 0], [-6, 6], [6, -6], [-8, 0], [8, 0]]) if (pointIn(c.ring, cx + dx - 6, cz + dz - 12) && pointIn(c.ring, cx + dx + 6, cz + dz + 12)) { addTo(bk, 'skylight', box(10, 0.6, 22, cx + dx, c.H, cz + dz)); break; }
+      canopy(c.longest[0], c, bk, 0.5, 9, 3.5, 4.4);
+    },
+  },
+  richcraft: { // unverified details: restrained brick + glass, river-facing glazing
+    facade: (e, c) => e === c.longest[0] ? { up: 'glassWarm', gf: 'shop' } : { up: 'brickRed', gf: 'brickRed' },
+    mech: [[0, 0, 9, 3.2, 6], [-12, 6, 6, 2.6, 5]],
+  },
+  canal: { // unverified: glass-dominant block above canal
+    facade: () => ({ up: 'glass', gf: 'glass' }),
+    mech: [[0, 0, 10, 3.5, 8]],
+  },
+  unicentre: { // 1970 brown brick + board-formed concrete; 2000s glazed atrium over old laneway
+    facade: (e, c) => ({ up: 'uniBrick', gf: e === c.longest[0] ? 'shop' : 'uniBrick' }),
+    mech: [[0, 0, 8, 2.8, 6]],
+    extras: (c, bk) => {
+      let cx = 0, cz = 0; c.ring.forEach(p => { cx += p[0]; cz += p[1]; }); cx /= c.ring.length; cz /= c.ring.length;
+      if (pointIn(c.ring, cx, cz)) addTo(bk, 'skylight', box(5, 0.6, 18, cx + 8, c.H, cz - 3));
+      canopy(c.longest[0], c, bk, 0.5, 10, 3.5, 4.2);
+    },
+  },
+  mackenzie: { // 1964: iron-spot brick, wide concrete slab edges, narrow vertical windows
+    facade: () => ({ up: 'mackBrick', gf: 'mackBrick' }),
+    mech: [[0, 0, 12, 4, 8], [20, 8, 7, 3, 5]],
+  },
+  minto: { // unverified: restrained glass + brick
+    facade: (e, c) => e === c.longest[0] ? { up: 'metal', gf: 'shop' } : { up: 'brickRed', gf: 'brickRed' },
+    mech: [[0, 0, 9, 3.2, 6]],
+  },
+};
+
+// ---------- build ----------
+export function build(ctx) {
+  const { scene, data } = ctx;
+  const bucket = new Map();
+  for (const style of claims) {
+    const b = data.buildings.find(x => x.style === style);
+    if (!b) { console.warn('east.js: no building with style', style); continue; }
+    buildBuilding(b, SPECS[style], bucket);
+  }
+  const fixed = {
+    roof: plain(0x5a5d60, 0.95), trim: plain(0xc9c6bf, 0.9), mech: plain(0x8d9094, 0.8, 0.2),
+    mechTop: plain(0x5a5d60, 0.9), skylight: plain(0x9fc3cf, 0.2, 0.3), door: plain(0xa9cad6, 0.15, 0.2), doorFrame: plain(0x4a5560, 0.5, 0.3), canopy: plain(0x4a5560, 0.5, 0.3),
+  };
+  const group = new THREE.Group(); group.name = 'landmarks-east';
+  for (const [key, geos] of bucket) {
+    let m;
+    if (key.startsWith('f:')) { const f = F[key.slice(2)]; m = f.m(); }
+    else if (key.startsWith('plain:')) m = plain(key.slice(6), 0.9);
+    else m = fixed[key];
+    // strip to common attributes
+    const clean = geos.map(g => { const n = g.index ? g.toNonIndexed() : g; for (const a of Object.keys(n.attributes)) if (!['position', 'normal', 'uv'].includes(a)) n.deleteAttribute(a); return n; });
+    const merged = mergeGeometries(clean, false);
+    if (!merged) continue;
+    const mesh = new THREE.Mesh(merged, m);
+    mesh.castShadow = true; mesh.receiveShadow = true; group.add(mesh);
+  }
+  scene.add(group);
+}

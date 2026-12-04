@@ -1,0 +1,3 @@
+{ "version": "0.0.1", "configurations": [
+  { "name": "campus", "runtimeExecutable": "python", "runtimeArgs": ["-I", "tools/serve.py"], "port": 8173 }
+] }

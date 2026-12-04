@@ -1,0 +1,120 @@
+// A2: palette, style resolution and facade material (procedural windows). UVs on walls are in metres:
+// u = distance along perimeter, v = absolute height (y).
+import * as THREE from 'three';
+
+export const PALETTE = {
+  default: 0xbfb6a8,
+  brick: 0x8a4b3a, brickDark: 0x6f3a2d, brickLight: 0xa5604a,
+  concrete: 0xb4b0a6, concreteDark: 0x8f8c84,
+  glassWall: 0x9fb4b8, concreteBig: 0xa8a59d, metal: 0xa8a8a4,
+  glass: 0x5f8496, glassLight: 0xa6c6d4,
+  roofCampus: 0x8a8984, roofHouse: 0x4a423c, roofHouseAlt: 0x5b4a3e,
+  trim: 0xc9c4b8,
+  siding: [0xc9b8a0, 0xb9a98f, 0xd1c4a8, 0xa89880, 0x9fa89a, 0xb8a090, 0xc2b09a, 0x93a0a6, 0xb5a58a, 0xa6927a, 0xcdbfae, 0x8f9a8c],
+  houseRoofs: [0x3f3a36, 0x4a423c, 0x5b4a3e, 0x4d4f52, 0x57453a],
+};
+
+const MATERIAL_WALL = {
+  brick: PALETTE.brick, concrete: PALETTE.concrete, glass: PALETTE.glassWall, metal: PALETTE.metal,
+  stone: 0xa9a294, wood: 0x9a7b58, plaster: 0xcfc6b4, stucco: 0xcfc6b4,
+};
+const MATERIAL_WIN = { brick: 'punched', concrete: 'ribbon', glass: 'curtain', metal: 'ribbon', stone: 'punched', wood: 'punched' };
+
+function hash(n) { n = (n ^ 61) ^ (n >>> 16); n = Math.imul(n + (n << 3), 0x27d4eb2d); n ^= n >>> 15; return (n >>> 0) / 4294967295; }
+function idNum(b) { const s = String(b.id); let h = 0; for (let i = 0; i < s.length; i++) h = (Math.imul(h, 31) + s.charCodeAt(i)) | 0; return h; }
+function parseCol(c) { try { return c ? new THREE.Color(c).getHex() : null; } catch { return null; } }
+
+export function isHouse(b) {
+  return !b.campus && ['detached', 'house', 'terrace', 'semidetached_house', 'garage', 'shed', 'hut', 'residential'].includes(b.kind);
+}
+
+export function getStyle(b) {
+  const n = idNum(b);
+  const house = isHouse(b);
+  const levels = Math.max(1, b.levels || Math.round((b.height - (b.minHeight || 0)) / 3.5) || 1);
+  const h = Math.max(2, b.height - (b.minHeight || 0));
+  const mat = (b.material || '').toLowerCase();
+  let wall, roof, trim = PALETTE.trim, win;
+  if (house) {
+    wall = parseCol(b.colour) ?? PALETTE.siding[Math.floor(hash(n) * PALETTE.siding.length)];
+    roof = parseCol(b.roofColour) ?? PALETTE.houseRoofs[Math.floor(hash(n + 7) * PALETTE.houseRoofs.length)];
+    const floorH = Math.min(3.2, Math.max(2.5, h / levels));
+    win = { type: 'punched', floorH, winW: 1.1, spacing: 3.6 + hash(n + 3) * 1.2, sill: 0.3 };
+    return { wall, trim: wall, roof, windows: win, parapet: false, house: true };
+  }
+  const floorH = Math.min(4.8, Math.max(3.0, h / levels));
+  let type = MATERIAL_WIN[mat];
+  wall = parseCol(b.colour) ?? MATERIAL_WALL[mat];
+  const dorm = b.kind === 'dormitory';
+  if (wall == null) {
+    if (dorm || b.kind === 'university' || b.campus) wall = hash(n) < 0.62 ? PALETTE.brick : PALETTE.concrete;
+    else wall = PALETTE.concreteDark;
+  }
+  if (!type) type = dorm ? 'punched' : (wall === PALETTE.brick || (b.colour && isReddish(wall))) ? 'punched' : (h > 28 ? 'ribbon' : 'ribbon');
+  const big = ['garage', 'service', 'roof', 'shed'].includes(b.kind) || /park|garage|athlet|tennis|field house|maintenance|service/i.test(b.name || '');
+  const deck = /park|garage/i.test(b.name || '') || b.kind === 'garage';
+  if (big) { type = deck ? 'deck' : 'none'; if (!b.colour && !mat) wall = PALETTE.concreteBig; }
+  roof = parseCol(b.roofColour) ?? shade(PALETTE.roofCampus, 0.88 + hash(n + 11) * 0.24);
+  const fH = type === 'deck' ? 3.2 : floorH;
+  win = { type, floorH: fH, winW: dorm ? 1.3 : 1.6, spacing: dorm ? 3.8 : 4.2, sill: 0.9 };
+  return { wall, trim, roof, windows: win, parapet: !!b.campus, house: false };
+}
+function shade(hex, k) { return new THREE.Color(hex).multiplyScalar(k).getHex(); }
+function isReddish(hex) { const c = new THREE.Color(hex); return c.r > c.g * 1.3 && c.r > c.b * 1.3; }
+
+const TYPE_ID = { none: 0, ribbon: 1, punched: 2, curtain: 3, deck: 4 };
+export const winTypeId = (t) => TYPE_ID[t] ?? 0;
+
+/**
+ * Facade material. makeFacadeMaterial(style) -> uniform-driven (wall colour + windows from style, walls need uv in metres).
+ * makeFacadeMaterial(style, { perVertex: true }) -> reads vertex `color` (wall) and `aWin` vec4 (floorH, typeId, winW, spacing).
+ */
+export function makeFacadeMaterial(style = {}, opts = {}) {
+  const w = style.windows || {};
+  const perVertex = !!opts.perVertex;
+  const mat = new THREE.MeshLambertMaterial({ color: perVertex ? 0xffffff : (style.wall ?? PALETTE.default), vertexColors: perVertex });
+  const u = {
+    uWin: { value: new THREE.Vector4(w.floorH || 3.5, winTypeId(w.type || 'ribbon'), w.winW || 1.6, w.spacing || 4.2) },
+    uGlass: { value: new THREE.Color(opts.glass ?? PALETTE.glass) },
+    uGlassLight: { value: new THREE.Color(PALETTE.glassLight) },
+  };
+  mat.onBeforeCompile = (sh) => {
+    Object.assign(sh.uniforms, u);
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', `#include <common>
+        ${perVertex ? 'attribute vec4 aWin;' : 'uniform vec4 uWin;'}
+        varying vec4 vWin; varying vec2 vUvM;`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+        vWin = ${perVertex ? 'aWin' : 'uWin'}; vUvM = uv;`);
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', `#include <common>
+        varying vec4 vWin; varying vec2 vUvM; uniform vec3 uGlass; uniform vec3 uGlassLight;
+        float h21(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }`)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        {
+          float fh = max(vWin.x, 1.0); float ty = vWin.y; float ww = vWin.z; float sp = max(vWin.w, 1.0);
+          float fl = floor(vUvM.y / fh); float fy = (vUvM.y - fl * fh) / fh;
+          float cell = floor(vUvM.x / sp); float cu = (vUvM.x - cell * sp) / sp;
+          float m = 0.0;
+          if (ty > 3.5) { m = step(0.16, fy) * step(fy, 0.64) * step(cu, 0.94); }
+          else if (ty > 2.5) { m = step(0.1, fy) * step(fy, 0.9) * step(0.06, cu) * step(cu, 0.97); }
+          else if (ty > 1.5) { float hw = ww / sp * 0.5; m = step(abs(cu - 0.5), hw) * step(0.3, fy) * step(fy, 0.8); }
+          else if (ty > 0.5) { m = step(0.32, fy) * step(fy, 0.72) * step(cu, 0.93); }
+          if (fl < 0.5 && ty > 1.5 && ty < 2.5) m *= 0.0;  // ground floor of punched: solid brick base
+          float r = h21(vec2(cell, fl));
+          vec3 g = mix(uGlass, uGlassLight, clamp(r * 0.25 + fy * 0.55 + vUvM.y * 0.004, 0.0, 1.0));
+          if (ty > 3.5) g = vec3(0.16, 0.16, 0.15) * (0.7 + 0.6 * fy);
+          diffuseColor.rgb = mix(diffuseColor.rgb, g, m);
+          // subtle horizontal slab line between floors
+          diffuseColor.rgb *= 1.0 - 0.10 * step(fy, 0.04) * (1.0 - m);
+        }`);
+  };
+  mat.customProgramCacheKey = () => 'facade' + (perVertex ? 'V' : 'U');
+  mat.userData.uniforms = u;
+  return mat;
+}
+
+/** Plain vertex-colour material for roofs/trim. */
+export function makePlainMaterial(opts = {}) {
+  return new THREE.MeshLambertMaterial({ vertexColors: true, side: opts.doubleSide ? THREE.DoubleSide : THREE.FrontSide });
+}

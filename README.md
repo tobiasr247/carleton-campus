@@ -1,0 +1,45 @@
+# Carleton Campus
+
+A walkable 3D version of Carleton University in Ottawa that runs in your browser. Walk around the campus in first person on a fall afternoon.
+
+**Play:** https://tobiasrussell05.github.io/carleton-campus/
+
+![The quad by MacOdrum Library](docs/img/quad.png)
+
+## Controls
+
+| Key | Action |
+|---|---|
+| Click | Start (captures the mouse; if it can't, drag to look) |
+| W A S D | Move |
+| Mouse / arrow keys | Look / turn |
+| Shift | Sprint |
+| Space | Jump |
+| M | Campus map: search for a building or click to teleport |
+| H | Help |
+
+## What's in it
+
+- The real campus layout from OpenStreetMap: about 880 buildings, roads and paths, the Rideau River, the canal, the O-Train line and real tree positions.
+- Detailed landmarks: Dunton Tower, MacOdrum Library and the quad, Nicol, Richcraft, Canal, Nideyinàn (the old Unicentre), Mackenzie and Minto CASE.
+- A minimap, compass and building labels.
+
+The tunnels are planned for a later version.
+
+## Run it locally
+
+No build step and no dependencies. Three.js loads from a CDN.
+
+```
+python tools/serve.py
+```
+
+Then open http://localhost:8173. To rebuild the map data from OpenStreetMap, see `CLAUDE.md`.
+
+## Credits
+
+Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), under the ODbL. Rendering with [three.js](https://threejs.org).
+
+This is a fan project. It is not affiliated with or endorsed by Carleton University.
+
+Code: MIT licence (see `LICENSE`).

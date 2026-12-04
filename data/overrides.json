@@ -1,0 +1,270 @@
+{
+ "Dunton Tower": {
+  "style": "dunton",
+  "material": "brick",
+  "colour": "#6b4a3a",
+  "roofColour": "#5a5d60",
+  "height": 77
+ },
+ "MacOdrum Library": {
+  "style": "library",
+  "material": "brick",
+  "colour": "#8a4b3a",
+  "roofColour": "#5a5d60"
+ },
+ "Nicol Building": {
+  "levels": 6,
+  "style": "nicol",
+  "material": "concrete",
+  "colour": "#bdbab2",
+  "roofColour": "#5a5d60"
+ },
+ "Richcraft Hall": {
+  "style": "richcraft",
+  "material": "brick",
+  "colour": "#9a5a45",
+  "roofColour": "#5a5d60"
+ },
+ "Canal Building": {
+  "style": "canal",
+  "material": "glass",
+  "colour": "#7fa3b0",
+  "roofColour": "#5a5d60"
+ },
+ "Nideyinàn Centre": {
+  "style": "unicentre",
+  "material": "brick",
+  "colour": "#7a4a35",
+  "roofColour": "#5a5d60"
+ },
+ "Mackenzie Building": {
+  "style": "mackenzie",
+  "material": "brick",
+  "colour": "#6e4435",
+  "roofColour": "#5a5d60"
+ },
+ "The Minto Centre for Advanced Studies in Engineering": {
+  "style": "minto",
+  "material": "glass",
+  "colour": "#7fa3b0",
+  "roofColour": "#5a5d60"
+ },
+ "Lockmaster's House": {
+  "levels": 2
+ },
+ "Tory Building": {
+  "material": "brick",
+  "colour": "#7a4535",
+  "roofColour": "#5a5d60"
+ },
+ "Herzberg Laboratories": {
+  "material": "brick",
+  "colour": "#7a4535",
+  "roofColour": "#5a5d60"
+ },
+ "Steacie Building": {
+  "material": "brick",
+  "colour": "#7a4535",
+  "roofColour": "#5a5d60"
+ },
+ "Southam Hall": {
+  "material": "brick",
+  "colour": "#7a4535",
+  "roofColour": "#5a5d60"
+ },
+ "Paterson Hall": {
+  "material": "brick",
+  "colour": "#7a4535",
+  "roofColour": "#5a5d60"
+ },
+ "St. Patrick's Building": {
+  "material": "brick",
+  "colour": "#7a4535",
+  "roofColour": "#5a5d60"
+ },
+ "Pigiarvik": {
+  "material": "brick",
+  "colour": "#7a4535",
+  "roofColour": "#5a5d60"
+ },
+ "Nesbitt Building": {
+  "material": "brick",
+  "colour": "#7a4535",
+  "roofColour": "#5a5d60"
+ },
+ "Social Sciences Research Building": {
+  "material": "brick",
+  "colour": "#7a4535",
+  "roofColour": "#5a5d60"
+ },
+ "Azrieli Pavilion": {
+  "material": "glass",
+  "colour": "#7fa3b0",
+  "roofColour": "#5a5d60"
+ },
+ "Architecture Building": {
+  "material": "glass",
+  "colour": "#7fa3b0",
+  "roofColour": "#5a5d60"
+ },
+ "Human Computer Interaction Building": {
+  "material": "glass",
+  "colour": "#7fa3b0",
+  "roofColour": "#5a5d60"
+ },
+ "Visualization & Simulation Building": {
+  "material": "glass",
+  "colour": "#7fa3b0",
+  "roofColour": "#5a5d60"
+ },
+ "Loeb Building": {
+  "material": "glass",
+  "colour": "#7fa3b0",
+  "roofColour": "#5a5d60"
+ },
+ "Advanced Research and Innovation in Smart Environments (ARISE) Building": {
+  "material": "glass",
+  "colour": "#7fa3b0",
+  "roofColour": "#5a5d60"
+ },
+ "Health Sciences Building": {
+  "material": "glass",
+  "colour": "#7fa3b0",
+  "roofColour": "#5a5d60"
+ },
+ "Azrieli Theatre": {
+  "material": "glass",
+  "colour": "#7fa3b0",
+  "roofColour": "#5a5d60"
+ },
+ "Engineering Design Center": {
+  "material": "glass",
+  "colour": "#7fa3b0",
+  "roofColour": "#5a5d60"
+ },
+ "Teraanga Commons": {
+  "material": "glass",
+  "colour": "#7fa3b0",
+  "roofColour": "#5a5d60"
+ },
+ "Carleton Technology & Training Centre": {
+  "material": "glass",
+  "colour": "#7fa3b0",
+  "roofColour": "#5a5d60"
+ },
+ "Leeds House": {
+  "material": "brick",
+  "colour": "#9a5a45",
+  "roofColour": "#5a5d60"
+ },
+ "Prescott House": {
+  "material": "brick",
+  "colour": "#9a5a45",
+  "roofColour": "#5a5d60"
+ },
+ "Glengarry House": {
+  "material": "brick",
+  "colour": "#9a5a45",
+  "roofColour": "#5a5d60"
+ },
+ "Stormont House": {
+  "material": "brick",
+  "colour": "#9a5a45",
+  "roofColour": "#5a5d60"
+ },
+ "Renfrew House": {
+  "material": "brick",
+  "colour": "#9a5a45",
+  "roofColour": "#5a5d60"
+ },
+ "Grenville House": {
+  "material": "brick",
+  "colour": "#9a5a45",
+  "roofColour": "#5a5d60"
+ },
+ "Lanark House": {
+  "material": "brick",
+  "colour": "#9a5a45",
+  "roofColour": "#5a5d60"
+ },
+ "Dundas House": {
+  "material": "brick",
+  "colour": "#9a5a45",
+  "roofColour": "#5a5d60"
+ },
+ "Russell House": {
+  "material": "brick",
+  "colour": "#9a5a45",
+  "roofColour": "#5a5d60"
+ },
+ "Lennox and Addington House": {
+  "material": "brick",
+  "colour": "#9a5a45",
+  "roofColour": "#5a5d60"
+ },
+ "Frontenac House": {
+  "material": "brick",
+  "colour": "#9a5a45",
+  "roofColour": "#5a5d60"
+ },
+ "Rideau House": {
+  "material": "brick",
+  "colour": "#9a5a45",
+  "roofColour": "#5a5d60"
+ },
+ "Fulton House": {
+  "material": "brick",
+  "colour": "#9a5a45",
+  "roofColour": "#5a5d60"
+ },
+ "Athletics Building": {
+  "material": "metal",
+  "colour": "#a8a8a4",
+  "roofColour": "#5a5d60"
+ },
+ "Fieldhouse": {
+  "material": "metal",
+  "colour": "#a8a8a4",
+  "roofColour": "#5a5d60"
+ },
+ "Brewer Pool": {
+  "material": "metal",
+  "colour": "#a8a8a4",
+  "roofColour": "#5a5d60"
+ },
+ "Brewer Arena": {
+  "material": "metal",
+  "colour": "#a8a8a4",
+  "roofColour": "#5a5d60"
+ },
+ "Tennis Centre": {
+  "material": "metal",
+  "colour": "#a8a8a4",
+  "roofColour": "#5a5d60"
+ },
+ "Carleton Ice House": {
+  "material": "metal",
+  "colour": "#a8a8a4",
+  "roofColour": "#5a5d60"
+ },
+ "Norm Fenn Gym": {
+  "material": "metal",
+  "colour": "#a8a8a4",
+  "roofColour": "#5a5d60"
+ },
+ "Alumni Hall": {
+  "material": "metal",
+  "colour": "#a8a8a4",
+  "roofColour": "#5a5d60"
+ },
+ "Maintenance Building": {
+  "material": "metal",
+  "colour": "#a8a8a4",
+  "roofColour": "#5a5d60"
+ },
+ "Parking Garage (P18)": {
+  "material": "concrete",
+  "colour": "#a8a59d",
+  "roofColour": "#5a5d60"
+ }
+}
