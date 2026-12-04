@@ -1,6 +1,7 @@
 // Orchestrator-owned. Boots renderer, loads data, builds each world module, runs the loop.
 import * as THREE from 'three';
 import * as player from './player.js';
+import { loadTerrain } from './terrain.js';
 
 const params = new URLSearchParams(location.search);
 const loadmsg = document.getElementById('loadmsg');
@@ -51,12 +52,14 @@ const ctx = {
   colliders: player.createColliders(),
   onUpdate: (fn) => updaters.push(fn),
   ui: { toast: () => {} },   // ui.js replaces/extends this
+  terrain: null,             // set in boot(): { heightAt(x,z), minUnder(ring), maxUnder(ring), flatten, carveLine }
+  floors: [],                // walkable non-terrain surfaces: { ring:[[x,z]..], heightAt(x,z), kind } (bridges, stairs, decks)
 };
 window.__campus = ctx; // debug handle
 
 // Order matters a little: sky first (lights), player last (needs colliders filled).
 const MODULES = ['./sky.js', './ground.js', './buildings.js', './landmarks/core.js',
-  './landmarks/east.js', './trees.js', './ui.js'];
+  './landmarks/east.js', './structures.js', './props.js', './trees.js', './ui.js'];
 
 // Dynamic imports occasionally fail on a busy/flaky server; retry with a cache-busting query.
 async function importRetry(path, tries = 3) {
@@ -70,15 +73,24 @@ async function boot() {
   loadmsg.textContent = 'Loading map data…';
   const res = await fetch('data/campus.json');
   ctx.data = await res.json();
+  loadmsg.textContent = 'Loading terrain…';
+  ctx.terrain = await loadTerrain('data/terrain.json');
   ctx.claimed = new Set();
   for (const p of ['./landmarks/core.js', './landmarks/east.js']) {
     try { (await import(p)).claims?.forEach(c => ctx.claimed.add(c)); } catch (e) { reportError(p, e); }
+  }
+  // Phase 1: prepare(ctx) — modules may reshape the terrain (flatten water/plazas, carve underpasses) before
+  // anything samples heights. Phase 2: build(ctx).
+  const mods = {};
+  for (const path of MODULES) {
+    try { mods[path] = await importRetry(path); if (mods[path].prepare) await mods[path].prepare(ctx); }
+    catch (e) { reportError(path + ' prepare', e); }
   }
   for (const path of MODULES) {
     loadmsg.textContent = `Building ${path.replace('./', '').replace('.js', '')}…`;
     await new Promise(r => setTimeout(r)); // let the message paint
     try {
-      const mod = await importRetry(path);
+      const mod = mods[path] || await importRetry(path);
       if (mod.build) await mod.build(ctx);
     } catch (e) { reportError(path, e); }
   }
@@ -87,9 +99,10 @@ async function boot() {
   // ?shot=custom&cam=x,y,z,lookX,lookY,lookZ for arbitrary viewpoints
   const cam = params.get('cam')?.split(',').map(Number);
   const shot = cam && cam.length === 6 ? { pos: cam.slice(0, 3), look: cam.slice(3) } : SHOTS[params.get('shot')];
-  if (shot) {
-    camera.position.set(...shot.pos);
-    camera.lookAt(...shot.look);
+  if (shot) { // shot/cam y values are metres above the terrain at that x,z
+    const H = ctx.terrain.heightAt;
+    camera.position.set(shot.pos[0], shot.pos[1] + H(shot.pos[0], shot.pos[2]), shot.pos[2]);
+    camera.lookAt(shot.look[0], shot.look[1] + H(shot.look[0], shot.look[2]), shot.look[2]);
   }
   document.getElementById('loading').style.display = 'none';
 

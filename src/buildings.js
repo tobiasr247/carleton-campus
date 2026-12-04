@@ -1,6 +1,6 @@
 // A2: generic building renderer. Walls built per footprint edge (uv in metres), roofs via ShapeGeometry.
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { getStyle, makeFacadeMaterial, makePlainMaterial, winTypeId } from './style.js';
+import { PALETTE, getStyle, makeFacadeMaterial, makePlainMaterial, winTypeId } from './style.js';
 
 function signedArea(r) { let a = 0; for (let i = 0; i < r.length; i++) { const [x1, z1] = r[i], [x2, z2] = r[(i + 1) % r.length]; a += x1 * (-z2) - x2 * (-z1); } return a / 2; }
 function pip(x, z, ring) {
@@ -31,15 +31,16 @@ class Acc {
 }
 
 export function build(ctx) {
-  const { THREE, data, scene, colliders } = ctx;
+  const { THREE, data, scene, colliders, terrain } = ctx;
   const claimed = ctx.claimed || new Set();
   const col = new THREE.Color();
   const wallsC = new Acc(true), wallsH = new Acc(true), trim = new Acc(false);
   [wallsC, wallsH, trim].forEach((a) => (a.THREE = THREE));
   const roofGeos = { c: [], h: [] };
 
-  function quad(acc, A, B, y0, y1, u0, u1, nx, nz, rgb, win) {
-    const v = [[A[0], y0, A[1], u0, y0], [B[0], y0, B[1], u1, y0], [B[0], y1, B[1], u1, y1], [A[0], y0, A[1], u0, y0], [B[0], y1, B[1], u1, y1], [A[0], y1, A[1], u0, y1]];
+  function quad(acc, A, B, y0, y1, u0, u1, nx, nz, rgb, win, vb = 0) {
+    const v0 = y0 - vb, v1 = y1 - vb;
+    const v = [[A[0], y0, A[1], u0, v0], [B[0], y0, B[1], u1, v0], [B[0], y1, B[1], u1, v1], [A[0], y0, A[1], u0, v0], [B[0], y1, B[1], u1, v1], [A[0], y1, A[1], u0, v1]];
     for (const q of v) {
       acc.p.push(q[0], q[1], q[2]); acc.n.push(nx, 0, nz); acc.uv.push(q[3], q[4]); acc.c.push(rgb[0], rgb[1], rgb[2]);
       if (acc.wallAttr) acc.w.push(win[0], win[1], win[2], win[3]);
@@ -47,11 +48,17 @@ export function build(ctx) {
   }
 
   for (const b of data.buildings) {
-    colliders.addPolygon(b.outer, b.minHeight, b.height);
+    const base = terrain ? terrain.minUnder(b.outer) : 0;
+    const slope = terrain ? terrain.maxUnder(b.outer) - base : 0;
+    colliders.addPolygon(b.outer, base + (b.minHeight || 0), base + b.height);
     if (b.style && claimed.has(b.style)) continue;
     const st = getStyle(b);
-    const y0 = b.minHeight || 0, y1 = b.height;
+    const elevated = (b.minHeight || 0) > 0.5;
+    const y0 = base + (b.minHeight || 0), y1 = base + b.height;
     if (y1 - y0 < 0.5) continue;
+    const ySink = elevated ? y0 : base - 1; // walls reach 1 m below base so slopes show no gaps
+    const plinthOn = !elevated && slope > 1.5 && !st.house;
+    const plinthC = [0.43, 0.42, 0.40];
     const acc = st.house ? wallsH : wallsC;
     col.setHex(st.wall); const rgb = [col.r, col.g, col.b];
     col.setHex(st.trim); const trgb = [col.r, col.g, col.b];
@@ -67,7 +74,12 @@ export function build(ctx) {
         const dx = B[0] - A[0], dz = B[1] - A[1], len = Math.hypot(dx, dz);
         if (len < 0.05) continue;
         const nx = -dz / len, nz = dx / len;
-        quad(acc, A, B, y0, y1, u, u + len, nx, nz, rgb, win);
+        if (plinthOn) {
+          const gm = Math.max(terrain.heightAt((A[0] + B[0]) / 2, (A[1] + B[1]) / 2), terrain.heightAt(A[0], A[1]), terrain.heightAt(B[0], B[1]));
+          const top = Math.min(y1 - 1, base + Math.min(3, Math.max(0.9, gm - base + 0.5)));
+          quad(trim, A, B, ySink, top, 0, len, nx, nz, plinthC);
+          quad(acc, A, B, top, y1, u, u + len, nx, nz, rgb, win, base);
+        } else quad(acc, A, B, ySink, y1, u, u + len, nx, nz, rgb, win, base);
         if (st.parapet) {
           const o = 0.18, A2 = [A[0] + nx * o, A[1] + nz * o], B2 = [B[0] + nx * o, B[1] + nz * o];
           quad(trim, A2, B2, y1 - 0.35, y1 + 0.7, 0, len, nx, nz, trgb);
@@ -106,7 +118,19 @@ export function build(ctx) {
     const shape = new THREE.Shape(outer.map(([x, z]) => new THREE.Vector2(x, -z)));
     for (const h of holes) shape.holes.push(new THREE.Path(h.map(([x, z]) => new THREE.Vector2(x, -z))));
     const rg = new THREE.ShapeGeometry(shape).toNonIndexed();
-    rg.rotateX(-Math.PI / 2); rg.translate(0, y1 + 0.03, 0);
+    rg.rotateX(-Math.PI / 2);
+    if (elevated) { // underside so a raised walkway reads from below
+      const ug = rg.clone(), pa = ug.attributes.position.array, na = ug.attributes.normal.array;
+      for (let i = 0; i < pa.length; i += 9) for (let k = 0; k < 3; k++) { const t = pa[i + 3 + k]; pa[i + 3 + k] = pa[i + 6 + k]; pa[i + 6 + k] = t; }
+      for (let i = 1; i < na.length; i += 3) na[i] = -Math.abs(na[i] || 1);
+      ug.translate(0, y0 - 0.03, 0);
+      col.setHex(PALETTE.concreteDark);
+      const uc = new Float32Array(pa.length);
+      for (let i = 0; i < uc.length; i += 3) { uc[i] = col.r * 0.8; uc[i + 1] = col.g * 0.8; uc[i + 2] = col.b * 0.8; }
+      ug.setAttribute('color', new THREE.BufferAttribute(uc, 3));
+      roofGeos.c.push(ug);
+    }
+    rg.translate(0, y1 + 0.03, 0);
     col.setHex(st.roof);
     const cnt = rg.attributes.position.count, cs = new Float32Array(cnt * 3);
     for (let i = 0; i < cnt; i++) { cs[i * 3] = col.r; cs[i * 3 + 1] = col.g; cs[i * 3 + 2] = col.b; }

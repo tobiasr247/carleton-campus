@@ -37,3 +37,6 @@ Sourcing: second pass used web research; entries tagged (src:) are sourced, othe
 - Residences (Leeds, Prescott, Glengarry, Stormont, Renfrew, Grenville, Lanark, Dundas, Russell, Lennox and Addington, Frontenac, Rideau, Fulton): brick #9a5a45 (Glengarry, Lennox and Addington, Rideau high-rise concrete/brick), punched windows.
 - Athletics, Fieldhouse, Brewer, Tennis, Ice House, Norm Fenn: metal/concrete #a8a8a4 low sheds, few windows.
 - Parking Garage P18: concrete #a8a59d, open sides.
+
+## Elevation audit (round 3)
+See docs/ELEVATION.md. Athletics walkway (way/290034613, minHeight 3.2, height 7.6) kept unchanged: no photo shows it, so it stays (unverified). No other `minHeight` overrides added (no ground-mapped elevated connector is supported by a photo or source).

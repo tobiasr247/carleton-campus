@@ -1,59 +1,193 @@
-// A3: flat ground, areas, water, roads, paths, rail. One merged mesh per material.
+// A3: terrain-following ground, areas, water, roads, paths, rail. One merged mesh per material.
+// Round 3: terrain mesh from ctx.terrain.heightAt; every decal is draped (subdivided to <= 4 m) with small y offsets.
 export const claims = [];
 
-export function build(ctx) {
-  const { THREE, scene, data, colliders, onUpdate } = ctx;
-  const B = data.bounds;
+const CELL_FINE = 4;
+let waterPieces = []; // [{ring, y}] filled in prepare(), consumed in build()
 
-  // ---------- helpers ----------
-  const bufs = new Map(); // key -> {pos:[], col:[]}
-  const mats = {};
-  function buf(key) { if (!bufs.has(key)) bufs.set(key, { pos: [], col: [] }); return bufs.get(key); }
-  const tmpC = new THREE.Color();
-  function pushTri(b, ax, ay, az, bx, by, bz, cx, cy, cz, c) {
-    b.pos.push(ax, ay, az, bx, by, bz, cx, cy, cz);
-    for (let i = 0; i < 3; i++) b.col.push(c.r, c.g, c.b);
+// ---------- geometry helpers (module level) ----------
+function clipRect(ring, x0, z0, x1, z1) {
+  const passes = [
+    [p => p[0] >= x0, (a, b) => { const t = (x0 - a[0]) / (b[0] - a[0]); return [x0, a[1] + t * (b[1] - a[1])]; }],
+    [p => p[0] <= x1, (a, b) => { const t = (x1 - a[0]) / (b[0] - a[0]); return [x1, a[1] + t * (b[1] - a[1])]; }],
+    [p => p[1] >= z0, (a, b) => { const t = (z0 - a[1]) / (b[1] - a[1]); return [a[0] + t * (b[0] - a[0]), z0]; }],
+    [p => p[1] <= z1, (a, b) => { const t = (z1 - a[1]) / (b[1] - a[1]); return [a[0] + t * (b[0] - a[0]), z1]; }],
+  ];
+  let out = ring;
+  for (const [ins, cut] of passes) {
+    const inp = out; out = [];
+    for (let i = 0; i < inp.length; i++) {
+      const a = inp[i], b = inp[(i + 1) % inp.length], ia = ins(a), ib = ins(b);
+      if (ia) out.push(a);
+      if (ia !== ib) out.push(cut(a, b));
+    }
+    if (out.length < 3) return [];
   }
-  function hash(n) { const s = Math.sin(n * 12.9898) * 43758.5453; return s - Math.floor(s); }
+  return out;
+}
+function ringBBox(r) { let a = 1e9, b = 1e9, c = -1e9, d = -1e9; for (const [x, z] of r) { a = Math.min(a, x); b = Math.min(b, z); c = Math.max(c, x); d = Math.max(d, z); } return [a, b, c, d]; }
 
-  // Polygon (with holes) filled flat at height y.
-  function fillPoly(key, outer, holes, y, color) {
-    const clean = r => { const o = r.map(([x, z]) => new THREE.Vector2(x, -z)); if (o.length > 1 && o[0].equals(o[o.length - 1])) o.pop(); return o; };
-    const o = clean(outer);
-    if (o.length < 3) return;
-    const h = (holes || []).map(clean).filter(r => r.length >= 3);
-    const tris = THREE.ShapeUtils.triangulateShape(o, h);
-    const all = o.concat(...h);
-    const b = buf(key);
-    for (const [i, j, k] of tris) {
-      const p = all[i], q = all[j], r = all[k];
-      // (x, -z) space is CCW from above-north; flip so normals face up
-      pushTri(b, p.x, y, -p.y, r.x, y, -r.y, q.x, y, -q.y, color);
+// Scanline over terrain grid nodes inside (even-odd) the given rings: cb(i, j, x, z)
+function rasterNodes(T, rings, cb) {
+  const { x0, z0, x1, z1 } = T.bounds, cell = T.cell;
+  const nx = Math.round((x1 - x0) / cell) + 1, nz = Math.round((z1 - z0) / cell) + 1;
+  let mnz = 1e9, mxz = -1e9;
+  for (const r of rings) for (const p of r) { mnz = Math.min(mnz, p[1]); mxz = Math.max(mxz, p[1]); }
+  const i0 = Math.max(0, Math.ceil((mnz - z0) / cell)), i1 = Math.min(nz - 1, Math.floor((mxz - z0) / cell));
+  for (let i = i0; i <= i1; i++) {
+    const z = z0 + i * cell, xs = [];
+    for (const r of rings) {
+      for (let k = 0, n = r.length; k < n; k++) {
+        const [ax, az] = r[k], [bx, bz] = r[(k + 1) % n];
+        if ((az > z) !== (bz > z)) xs.push(ax + (z - az) * (bx - ax) / (bz - az));
+      }
+    }
+    xs.sort((a, b) => a - b);
+    for (let p = 0; p + 1 < xs.length; p += 2) {
+      const j0 = Math.max(0, Math.ceil((xs[p] - x0) / cell)), j1 = Math.min(nx - 1, Math.floor((xs[p + 1] - x0) / cell));
+      for (let j = j0; j <= j1; j++) cb(i, j, x0 + j * cell, z);
     }
   }
+}
+const pct = (arr, q) => { const s = arr.slice().sort((a, b) => a - b); return s[Math.floor(q * (s.length - 1))]; };
 
-  // Ribbon along a polyline with round-ish joints.
-  function ribbon(key, pts, w, y, color) {
-    const b = buf(key), hw = w / 2;
-    for (let i = 0; i < pts.length - 1; i++) {
-      const [x0, z0] = pts[i], [x1, z1] = pts[i + 1];
-      const dx = x1 - x0, dz = z1 - z0, L = Math.hypot(dx, dz);
-      if (L < 1e-3) continue;
-      const nx = -dz / L * hw, nz = dx / L * hw;
-      // quad: (x0+n) (x0-n) (x1-n) (x1+n); up-facing winding
-      pushTri(b, x0 + nx, y, z0 + nz, x1 + nx, y, z1 + nz, x0 - nx, y, z0 - nz, color);
-      pushTri(b, x0 - nx, y, z0 - nz, x1 + nx, y, z1 + nz, x1 - nx, y, z1 - nz, color);
-    }
-    const n = hw > 4 ? 12 : 6;
-    for (const [x, z] of pts) {
-      for (let k = 0; k < n; k++) {
-        const a0 = k / n * Math.PI * 2, a1 = (k + 1) / n * Math.PI * 2;
-        pushTri(b, x, y, z, x + Math.sin(a1) * hw, y, z + Math.cos(a1) * hw, x + Math.sin(a0) * hw, y, z + Math.cos(a0) * hw, color);
+// ---------- prepare: flatten water to sensible levels ----------
+export function prepare(ctx) {
+  const T = ctx.terrain, data = ctx.data;
+  waterPieces = [];
+  const tb = T.bounds;
+  for (const a of data.areas) {
+    if (a.kind !== 'water' || a.outer.length < 3) continue;
+    const [mnx, mnz, mxx, mxz] = ringBBox(a.outer);
+    if (mxx < tb.x0 || mnx > tb.x1 || mxz < tb.z0 || mnz > tb.z1) continue;
+    const all = [];
+    rasterNodes(T, [a.outer], (i, j, x, z) => all.push(T.heightAt(x, z)));
+    if (all.length < 2) continue;
+    const base = pct(all, 0.15);
+    // sloped polygons (canal above/below locks) get stepped in short chunks, flat ones in long chunks
+    const spread = pct(all, 0.9) - pct(all, 0.1);
+    const CH = spread > 1.5 ? 40 : 160;
+    for (let cx = Math.floor(Math.max(mnx, tb.x0) / CH); cx <= Math.floor(Math.min(mxx, tb.x1) / CH); cx++) {
+      for (let cz = Math.floor(Math.max(mnz, tb.z0) / CH); cz <= Math.floor(Math.min(mxz, tb.z1) / CH); cz++) {
+        const piece = clipRect(a.outer, cx * CH, cz * CH, (cx + 1) * CH, (cz + 1) * CH);
+        if (piece.length < 3) continue;
+        const hs = [];
+        rasterNodes(T, [piece], (i, j, x, z) => hs.push(T.heightAt(x, z)));
+        const y = hs.length >= 4 ? pct(hs, 0.15) : base;
+        if (hs.length) T.flatten(piece, y);
+        waterPieces.push({ ring: piece, y });
       }
     }
   }
+  // small sports pitches: level them if they are nearly flat already
+  for (const a of data.areas) {
+    if (a.kind !== 'pitch' || a.outer.length < 3) continue;
+    const hs = [];
+    rasterNodes(T, [a.outer], (i, j, x, z) => hs.push(T.heightAt(x, z)));
+    if (hs.length >= 6 && pct(hs, 1) - pct(hs, 0) < 1.5) T.flatten(a.outer, pct(hs, 0.5));
+  }
+}
 
-  function dashed(key, pts, w, y, color, dash = 3, gap = 6) {
+export function build(ctx) {
+  const { THREE, scene, data, colliders, onUpdate } = ctx;
+  const T = ctx.terrain, B = data.bounds;
+  const H = (x, z) => T.heightAt(x, z);
+  const tb = T.bounds, cell = T.cell;
+  const nx = Math.round((tb.x1 - tb.x0) / cell) + 1, nz = Math.round((tb.z1 - tb.z0) / cell) + 1;
+
+  // ---------- helpers ----------
+  const bufs = new Map(); // key -> {pos, nor, col}
+  const mats = {};
+  function buf(key) { if (!bufs.has(key)) bufs.set(key, { pos: [], nor: [], col: [] }); return bufs.get(key); }
+  const tmpC = new THREE.Color();
+  function hash(n) { const s = Math.sin(n * 12.9898) * 43758.5453; return s - Math.floor(s); }
+  function nrm(x, z) {
+    const e = 2, hx = (H(x + e, z) - H(x - e, z)) / (2 * e), hz = (H(x, z + e) - H(x, z - e)) / (2 * e);
+    const l = Math.hypot(hx, 1, hz); return [-hx / l, 1 / l, -hz / l];
+  }
+  function vtx(b, x, z, off, c) {
+    b.pos.push(x, H(x, z) + off, z);
+    const n = nrm(x, z); b.nor.push(n[0], n[1], n[2]);
+    b.col.push(c.r, c.g, c.b);
+  }
+  // one triangle draped on the terrain (vertices at terrain + off), wound to face up
+  function tri(b, ax, az, bx, bz, cx, cz, off, c) {
+    if ((bz - az) * (cx - ax) - (bx - ax) * (cz - az) < 0) { [bx, cx] = [cx, bx]; [bz, cz] = [cz, bz]; }
+    vtx(b, ax, az, off, c); vtx(b, bx, bz, off, c); vtx(b, cx, cz, off, c);
+  }
+  // recursively bisect longest edge until all edges <= maxE
+  function drapeTri(b, ax, az, bx, bz, cx, cz, off, c, maxE = 4.2) {
+    const st = [ax, az, bx, bz, cx, cz];
+    while (st.length) {
+      const cz_ = st.pop(), cx_ = st.pop(), bz_ = st.pop(), bx_ = st.pop(), az_ = st.pop(), ax_ = st.pop();
+      const lab = Math.hypot(bx_ - ax_, bz_ - az_), lbc = Math.hypot(cx_ - bx_, cz_ - bz_), lca = Math.hypot(ax_ - cx_, az_ - cz_);
+      const m = Math.max(lab, lbc, lca);
+      if (m <= maxE) { tri(b, ax_, az_, bx_, bz_, cx_, cz_, off, c); continue; }
+      if (m === lab) { const mx = (ax_ + bx_) / 2, mz = (az_ + bz_) / 2; st.push(ax_, az_, mx, mz, cx_, cz_, mx, mz, bx_, bz_, cx_, cz_); }
+      else if (m === lbc) { const mx = (bx_ + cx_) / 2, mz = (bz_ + cz_) / 2; st.push(bx_, bz_, mx, mz, ax_, az_, mx, mz, cx_, cz_, ax_, az_); }
+      else { const mx = (cx_ + ax_) / 2, mz = (cz_ + az_) / 2; st.push(cx_, cz_, mx, mz, bx_, bz_, mx, mz, ax_, az_, bx_, bz_); }
+    }
+  }
+  const cleanRing = r => { const o = r.map(([x, z]) => new THREE.Vector2(x, -z)); if (o.length > 1 && o[0].equals(o[o.length - 1])) o.pop(); return o; };
+  // Polygon (with holes) draped on terrain at +off.
+  function fillPoly(key, outer, holes, off, color, maxE = 8) {
+    const o = cleanRing(outer);
+    if (o.length < 3) return;
+    const h = (holes || []).map(cleanRing).filter(r => r.length >= 3);
+    const all = o.concat(...h), b = buf(key);
+    for (const [i, j, k] of THREE.ShapeUtils.triangulateShape(o, h)) {
+      const p = all[i], q = all[j], r = all[k];
+      drapeTri(b, p.x, -p.y, q.x, -q.y, r.x, -r.y, off, color, maxE);
+    }
+  }
+  // A11's underpass decks carry the crossing rail/road: skip decals within S/2 of X along f
+  const plans = (ctx.structures && ctx.structures.plans) || [];
+  const cutKeys = new Set(['road', 'path', 'mark', 'rail']);
+  function cut(key, x, z) {
+    if (!plans.length || !cutKeys.has(key)) return false;
+    for (const p of plans) {
+      const dx = x - p.X[0], dz = z - p.X[1];
+      if (Math.abs(dx * p.f[0] + dz * p.f[1]) < p.S / 2 && Math.abs(dx * p.f[1] - dz * p.f[0]) < (p.fw || 3) / 2 + 2.5) return true;
+    }
+    return false;
+  }
+  // Straight strip from (x0,z0) to (x1,z1), width w, subdivided to <= 4 m along and across.
+  function strip(key, x0, z0, x1, z1, w, off, color) {
+    const L = Math.hypot(x1 - x0, z1 - z0); if (L < 1e-3) return;
+    const b = buf(key), ux = (x1 - x0) / L, uz = (z1 - z0) / L, nx_ = -uz, nz_ = ux;
+    const na = Math.max(1, Math.ceil(L / 4)), nc = Math.max(1, Math.ceil(w / 6));
+    for (let a = 0; a < na; a++) {
+      const t0 = a / na * L, t1 = (a + 1) / na * L;
+      if (cut(key, x0 + ux * (t0 + t1) / 2, z0 + uz * (t0 + t1) / 2)) continue;
+      for (let c = 0; c < nc; c++) {
+        const s0 = -w / 2 + c / nc * w, s1 = -w / 2 + (c + 1) / nc * w;
+        const P = (t, s) => [x0 + ux * t + nx_ * s, z0 + uz * t + nz_ * s];
+        const p00 = P(t0, s0), p01 = P(t0, s1), p10 = P(t1, s0), p11 = P(t1, s1);
+        tri(b, p00[0], p00[1], p01[0], p01[1], p10[0], p10[1], off, color);
+        tri(b, p10[0], p10[1], p01[0], p01[1], p11[0], p11[1], off, color);
+      }
+    }
+  }
+  // Ribbon along a polyline with round-ish joints.
+  function ribbon(key, pts, w, off, color) {
+    const b = buf(key), hw = w / 2;
+    for (let i = 0; i < pts.length - 1; i++) strip(key, pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1], w, off, color);
+    const n = hw > 4 ? 10 : 5;
+    for (let pi = 0; pi < pts.length; pi++) {
+      const [x, z] = pts[pi];
+      if (cut(key, x, z)) continue;
+      if (pi > 0 && pi < pts.length - 1) { // skip joints that are nearly straight
+        const [px, pz] = pts[pi - 1], [qx, qz] = pts[pi + 1];
+        const c = ((x - px) * (qx - x) + (z - pz) * (qz - z)) / ((Math.hypot(x - px, z - pz) * Math.hypot(qx - x, qz - z)) || 1);
+        if (c > 0.97 && hw < 4) continue;
+      }
+      for (let k = 0; k < n; k++) {
+        const a0 = k / n * Math.PI * 2, a1 = (k + 1) / n * Math.PI * 2;
+        tri(b, x, z, x + Math.sin(a1) * hw, z + Math.cos(a1) * hw, x + Math.sin(a0) * hw, z + Math.cos(a0) * hw, off, color);
+      }
+    }
+  }
+  function dashed(key, pts, w, off, color, dash = 3, gap = 6) {
     let carry = 0, on = true;
     for (let i = 0; i < pts.length - 1; i++) {
       const [x0, z0] = pts[i], [x1, z1] = pts[i + 1];
@@ -63,17 +197,11 @@ export function build(ctx) {
       while (t < L) {
         const seg = on ? dash : gap;
         const e = Math.min(L, t + (seg - carry));
-        if (on) ribbonFlat(key, x0 + ux * t, z0 + uz * t, x0 + ux * e, z0 + uz * e, w, y, color);
+        if (on) strip(key, x0 + ux * t, z0 + uz * t, x0 + ux * e, z0 + uz * e, w, off, color);
         carry += e - t; t = e;
         if (carry >= seg - 1e-6) { carry = 0; on = !on; }
       }
     }
-  }
-  function ribbonFlat(key, x0, z0, x1, z1, w, y, color) {
-    const L = Math.hypot(x1 - x0, z1 - z0); if (L < 1e-3) return;
-    const hw = w / 2, nx = -(z1 - z0) / L * hw, nz = (x1 - x0) / L * hw, b = buf(key);
-    pushTri(b, x0 + nx, y, z0 + nz, x1 + nx, y, z1 + nz, x0 - nx, y, z0 - nz, color);
-    pushTri(b, x0 - nx, y, z0 - nz, x1 + nx, y, z1 + nz, x1 - nx, y, z1 - nz, color);
   }
 
   // layer materials: polygonOffset grows with layer to beat z-fighting
@@ -107,45 +235,120 @@ float vn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
   };
   mat('ground', 0); mat('area', 1);
   mats.ground.onBeforeCompile = noiseHook; mats.area.onBeforeCompile = noiseHook;
- mat('road', 3); mat('path', 4); mat('mark', 5); mat('rail', 6);
+  mat('road', 3); mat('path', 4); mat('mark', 5); mat('rail', 6);
 
   const C = s => new THREE.Color(s);
-  const GRASS = C('#8fa052'), WOOD = C('#66723a'), ASPH = C('#3d3f42'), ASPH2 = C('#4a4c4f');
+  const BASE = C('#8a9a4e'), GRASS = C('#8fa052'), WOOD = C('#66723a'), ASPH = C('#3d3f42'), ASPH2 = C('#4a4c4f');
   const CONC = C('#bdbab2'), CYCLE = C('#a9a398');
 
-  // ---------- base ground ----------
-  const cx = (B.minX + B.maxX) / 2, cz = (B.minZ + B.maxZ) / 2, R = 6000;
-  fillPoly('ground', [[cx - R, cz - R], [cx - R, cz + R], [cx + R, cz + R], [cx + R, cz - R]], null, 0, C('#8a9a4e'));
-
-  // ---------- areas ----------
-  const waterAreas = [], platforms = [];
-  const kindY = { grass: 0.020, wood: 0.024, parking: 0.030, pitch: 0.026, pool: 0.028, wetland: 0.022, construction: 0.026, railway: 0.028 };
+  // ---------- terrain mesh ----------
+  // node colours: base lawn, grass/wood polygons painted per node (crisp polygons would need 4 m tessellation anyway)
+  const nodeCol = new Float32Array(nx * nz * 3);
+  for (let k = 0; k < nx * nz; k++) { nodeCol[3 * k] = BASE.r; nodeCol[3 * k + 1] = BASE.g; nodeCol[3 * k + 2] = BASE.b; }
+  const kindY = { grass: 0.07, wood: 0.07, parking: 0.09, pitch: 0.08, pool: 0.09, wetland: 0.07, construction: 0.08, railway: 0.08 };
   const kindCol = {
     grass: GRASS, wood: WOOD, parking: ASPH2, pitch: C('#5e9a3c'), pool: C('#4aa6c8'),
     wetland: C('#5f7a45'), construction: C('#9a7a52'), railway: C('#8d8982'),
   };
+  {
+    const paint = kind => data.areas.forEach((a, i) => {
+      if (a.kind !== kind) return;
+      const [mnx, mnz, mxx, mxz] = ringBBox(a.outer);
+      if (mxx < tb.x0 || mnx > tb.x1 || mxz < tb.z0 || mnz > tb.z1) return;
+      tmpC.copy(kindCol[kind]).multiplyScalar(0.94 + hash(i + 1) * 0.12);
+      rasterNodes(T, [a.outer, ...(a.holes || [])], (ii, jj) => { const k = 3 * (ii * nx + jj); nodeCol[k] = tmpC.r; nodeCol[k + 1] = tmpC.g; nodeCol[k + 2] = tmpC.b; });
+    });
+    paint('grass'); paint('wood');
+  }
+  {
+    const pos = [], nor = [], col = [], idx = [];
+    // perimeter min height -> far ground plane level
+    let farY = 1e9;
+    for (let j = 0; j < nx; j++) farY = Math.min(farY, H(tb.x0 + j * cell, tb.z0), H(tb.x0 + j * cell, tb.z1));
+    for (let i = 0; i < nz; i++) farY = Math.min(farY, H(tb.x0, tb.z0 + i * cell), H(tb.x1, tb.z0 + i * cell));
+    farY -= 0.3;
+    const axis = (a, b, s) => { const o = []; for (let v = a; v < b; v += s) o.push(v); o.push(b); return o; };
+    function region(js, is) {
+      const base = pos.length / 3, W = js.length;
+      for (const i of is) for (const j of js) {
+        const x = tb.x0 + j * cell, z = tb.z0 + i * cell;
+        pos.push(x, H(x, z), z); const n = nrm(x, z); nor.push(n[0], n[1], n[2]);
+        const k = 3 * (i * nx + j); col.push(nodeCol[k], nodeCol[k + 1], nodeCol[k + 2]);
+      }
+      const y = (a, b) => pos[(base + b * W + a) * 3 + 1];
+      for (let b = 0; b + 1 < is.length; b++) for (let a = 0; a + 1 < W; a++) {
+        const p00 = base + b * W + a, p10 = p00 + 1, p01 = p00 + W, p11 = p01 + 1;
+        if (Math.abs(y(a, b) - y(a + 1, b + 1)) <= Math.abs(y(a + 1, b) - y(a, b + 1))) idx.push(p00, p01, p11, p00, p11, p10);
+        else idx.push(p00, p01, p10, p10, p01, p11);
+      }
+      // skirts hide cracks between resolutions
+      const skirt = (list) => {
+        const s0 = pos.length / 3;
+        for (const v of list) {
+          const px = pos[v * 3], py = pos[v * 3 + 1], pz = pos[v * 3 + 2];
+          const perim = px <= tb.x0 + 0.01 || px >= tb.x1 - 0.01 || pz <= tb.z0 + 0.01 || pz >= tb.z1 - 0.01;
+          pos.push(px, perim ? Math.min(py - 3, farY - 0.2) : py - 3, pz); nor.push(nor[v * 3], nor[v * 3 + 1], nor[v * 3 + 2]); col.push(col[v * 3], col[v * 3 + 1], col[v * 3 + 2]);
+        }
+        for (let q = 0; q + 1 < list.length; q++) idx.push(list[q], s0 + q, list[q + 1], list[q + 1], s0 + q, s0 + q + 1);
+      };
+      const top = [], bot = [], left = [], right = [];
+      for (let a = 0; a < W; a++) { top.push(base + a); bot.push(base + (is.length - 1) * W + a); }
+      for (let b = 0; b < is.length; b++) { left.push(base + b * W); right.push(base + b * W + W - 1); }
+      skirt(top); skirt(bot); skirt(left); skirt(right);
+    }
+    // 4 m core (campus buildings), 8 m for the rest of the data bounds, 16 m beyond. Indices aligned to 4 nodes.
+    const al = (v, f) => f ? Math.floor(v / 4) * 4 : Math.ceil(v / 4) * 4;
+    const ix = x => (x - tb.x0) / cell, iz = z => (z - tb.z0) / cell;
+    const cl = (v, m) => Math.max(0, Math.min(m, v));
+    const jc0 = cl(al(ix(-500), 1), nx - 1), jc1 = cl(al(ix(350), 0), nx - 1), ic0 = cl(al(iz(-150), 1), nz - 1), ic1 = cl(al(iz(750), 0), nz - 1);
+    const jm0 = cl(Math.min(jc0, al(ix(B.minX - 40), 1)), nx - 1), jm1 = cl(Math.max(jc1, al(ix(B.maxX + 40), 0)), nx - 1);
+    const im0 = cl(Math.min(ic0, al(iz(B.minZ - 40), 1)), nz - 1), im1 = cl(Math.max(ic1, al(iz(B.maxZ + 40), 0)), nz - 1);
+    const ring = (j0, j1, i0, i1, jj0, jj1, ii0, ii1, s) => { // rect [j0,j1]x[i0,i1] minus inner [jj0,jj1]x[ii0,ii1]
+      if (ii0 > i0) region(axis(j0, j1, s), axis(i0, ii0, s));
+      if (ii1 < i1) region(axis(j0, j1, s), axis(ii1, i1, s));
+      if (jj0 > j0) region(axis(j0, jj0, s), axis(ii0, ii1, s));
+      if (jj1 < j1) region(axis(jj1, j1, s), axis(ii0, ii1, s));
+    };
+    region(axis(jc0, jc1, 1), axis(ic0, ic1, 1));
+    ring(jm0, jm1, im0, im1, jc0, jc1, ic0, ic1, 2);
+    ring(0, nx - 1, 0, nz - 1, jm0, jm1, im0, im1, 4);
+    // far plane beyond the terrain bounds
+    {
+      const R = 6000, cx = (tb.x0 + tb.x1) / 2, cz = (tb.z0 + tb.z1) / 2, s0 = pos.length / 3;
+      for (const [x, z] of [[cx - R, cz - R], [cx + R, cz - R], [cx - R, cz + R], [cx + R, cz + R]]) { pos.push(x, farY - 0.25, z); nor.push(0, 1, 0); col.push(BASE.r, BASE.g, BASE.b); }
+      idx.push(s0, s0 + 2, s0 + 1, s0 + 1, s0 + 2, s0 + 3);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    g.setIndex(idx);
+    const m = new THREE.Mesh(g, mats.ground);
+    m.receiveShadow = true; m.renderOrder = 0; m.frustumCulled = false; m.name = 'ground-terrain';
+    scene.add(m); 
+  }
+
+  // ---------- areas ----------
+  const waterAreas = [], platforms = [];
   data.areas.forEach((a, i) => {
     if (a.kind === 'water') { waterAreas.push(a); return; }
     if (a.kind === 'platform') { platforms.push(a); return; }
+    if (a.kind === 'grass' || a.kind === 'wood') return; // painted into the terrain vertex colours
     const c = kindCol[a.kind]; if (!c) return;
-    const v = 0.94 + hash(i + 1) * 0.12;
-    tmpC.copy(c).multiplyScalar(a.kind === 'grass' || a.kind === 'wood' ? v : 1);
-    fillPoly('area', a.outer, a.holes, kindY[a.kind] ?? 0.012, tmpC.clone());
+    fillPoly('area', a.outer, a.holes, kindY[a.kind] ?? 0.08, c);
     if (a.kind === 'pitch') pitchLines(a);
     if (a.kind === 'parking') parkingLines(a);
   });
 
-  function bbox(r) { let a = 1e9, b = 1e9, c = -1e9, d = -1e9; for (const [x, z] of r) { a = Math.min(a, x); b = Math.min(b, z); c = Math.max(c, x); d = Math.max(d, z); } return [a, b, c, d]; }
+  function bbox(r) { return ringBBox(r); }
   function pitchLines(a) {
-    // white outline just inside the polygon, only for small simple polygons
     if (a.outer.length > 40) return;
-    const W = C('#f2f2ea'), y = 0.09, r = a.outer;
+    const W = C('#f2f2ea'), r = a.outer;
     const [x0, z0, x1, z1] = bbox(r);
     if ((x1 - x0) * (z1 - z0) > 20000) return;
-    ribbon('mark', [...r, r[0]].map(([x, z]) => [x * 0.97 + (x0 + x1) / 2 * 0.03, z * 0.97 + (z0 + z1) / 2 * 0.03]), 0.18, y, W);
+    ribbon('mark', [...r, r[0]].map(([x, z]) => [x * 0.97 + (x0 + x1) / 2 * 0.03, z * 0.97 + (z0 + z1) / 2 * 0.03]), 0.18, 0.15, W);
   }
   function parkingLines(a) {
-    // faint stall lines across the bbox, kept only where the midpoint is inside the polygon
     const [x0, z0, x1, z1] = bbox(a.outer);
     if ((x1 - x0) * (z1 - z0) > 40000 || (x1 - x0) < 8 || (z1 - z0) < 8) return;
     const L = C('#6b6d70');
@@ -156,38 +359,37 @@ float vn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
         const e = s + 5.5, m = (s + e) / 2;
         const ok = along ? inside(t, m) && inside(t, s + 1) && inside(t, e - 1) : inside(m, t) && inside(s + 1, t) && inside(e - 1, t);
         if (!ok) continue;
-        if (along) ribbonFlat('mark', t, s + 0.5, t, e - 0.5, 0.1, 0.09, L); else ribbonFlat('mark', s + 0.5, t, e - 0.5, t, 0.1, 0.09, L);
+        if (along) strip('mark', t, s + 0.5, t, e - 0.5, 0.1, 0.15, L); else strip('mark', s + 0.5, t, e - 0.5, t, 0.1, 0.15, L);
       }
     }
   }
 
   // ---------- roads & paths ----------
   const carKinds = new Set(['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'unclassified', 'residential', 'service', 'trunk_link', 'primary_link', 'secondary_link', 'tertiary_link', 'living_street']);
-  const pathKinds = new Set(['footway', 'path', 'pedestrian', 'steps', 'cycleway', 'corridor', 'track']);
+  const pathKinds = new Set(['footway', 'path', 'pedestrian', 'cycleway', 'corridor', 'track']);
   const bridges = [];
-  const canalsRivers = [];
+  const streams = [];
   data.roads.forEach((r, i) => {
-    if (r.tunnel || !r.pts || r.pts.length < 2) return;
-    if (r.kind.startsWith('waterway_')) { canalsRivers.push(r); return; }
-    if (r.bridge) bridges.push(r);
-    const lift = (r.bridge ? 0.02 : 0) + (r.layer > 0 ? 0.0 : 0);
+    if (!r.pts || r.pts.length < 2) return;
+    if (r.bridge) bridges.push(r);            // A11 builds decks; kept for bank-collider gaps
+    if (r.tunnel || r.campusTunnel || r.bridge) return;
+    if (r.kind.startsWith('waterway_')) { streams.push(r); return; }
+    if (r.kind === 'steps') return;           // A11 builds stairs
     if (carKinds.has(r.kind)) {
       const w = r.width || 6;
-      ribbon('road', r.pts, w, 0.045 + lift + (r.kind === 'service' ? 0 : 0.005), ASPH);
-      if (w >= 6 && r.kind !== 'service') dashed('mark', r.pts, 0.15, 0.09 + lift, C('#d8c34a'), 3, 6);
+      ribbon('road', r.pts, w, 0.11 + (r.kind === 'service' ? 0 : 0.005), ASPH);
+      if (w >= 6 && r.kind !== 'service') dashed('mark', r.pts, 0.15, 0.17, C('#d8c34a'), 3, 6);
     } else if (pathKinds.has(r.kind)) {
-      const w = Math.max(r.width || 2.5, r.kind === 'steps' ? 2 : 2.8);
-      const col = r.kind === 'cycleway' ? CYCLE : r.kind === 'steps' ? C('#b0ada5') : CONC;
-      ribbon('path', r.pts, w, 0.07 + lift, col);
+      const w = Math.max(r.width || 2.5, 2.8);
+      ribbon('path', r.pts, w, 0.14, r.kind === 'cycleway' ? CYCLE : CONC);
     }
   });
 
-  // ---------- rail ----------
+  // ---------- rail (bridge/tunnel segments are A11's) ----------
   const BALLAST = C('#8a857d'), STEEL = C('#4a4a4e'), TIE = C('#5a4a3a');
   for (const r of data.rail) {
-    if (r.tunnel) continue;
-    ribbon('area', r.pts, 4.2, 0.04, BALLAST);
-    // sleepers + rails
+    if (r.tunnel || r.bridge) continue;
+    ribbon('area', r.pts, 4.2, 0.1, BALLAST);
     let acc = 0;
     for (let i = 0; i < r.pts.length - 1; i++) {
       const [x0, z0] = r.pts[i], [x1, z1] = r.pts[i + 1];
@@ -195,7 +397,7 @@ float vn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
       const ux = (x1 - x0) / L, uz = (z1 - z0) / L;
       for (let t = acc; t < L; t += 1.6) {
         const px = x0 + ux * t, pz = z0 + uz * t;
-        ribbonFlat('rail', px - ux * 0.15, pz - uz * 0.15, px + ux * 0.15, pz + uz * 0.15, 2.7, 0.10, TIE);
+        strip('rail', px - ux * 0.15, pz - uz * 0.15, px + ux * 0.15, pz + uz * 0.15, 2.7, 0.16, TIE);
       }
       acc = ((acc - L) % 1.6 + 1.6) % 1.6;
     }
@@ -205,34 +407,54 @@ float vn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
         const dx = r.pts[j][0] - r.pts[k][0], dz = r.pts[j][1] - r.pts[k][1], L = Math.hypot(dx, dz) || 1;
         return [x - dz / L * off, z + dx / L * off];
       });
-      ribbon('rail', side, 0.12, 0.12, STEEL);
+      ribbon('rail', side, 0.12, 0.2, STEEL);
     }
   }
 
-  // ---------- platforms (raised 0.9 m) ----------
+  // ---------- small streams (draped); wide river/canal centrelines are covered by the water polygons ----------
+  const STREAMC = C('#4d8aa0');
+  for (const r of streams) if (r.kind === 'waterway_stream') ribbon('path', r.pts, Math.max(r.width || 2, 1.5), 0.12, STREAMC);
+
+  // ---------- platforms (0.9 m above local ground) ----------
   const platGeos = [];
   for (const a of platforms) {
     const pts = a.outer.map(([x, z]) => new THREE.Vector2(x, -z));
     if (pts[0].equals(pts[pts.length - 1])) pts.pop();
-    const g = new THREE.ExtrudeGeometry(new THREE.Shape(pts), { depth: 0.9, bevelEnabled: false });
-    g.rotateX(-Math.PI / 2);
+    const lo = T.minUnder(a.outer), hi = T.maxUnder(a.outer), top = (lo + hi) / 2 + 0.9, base = lo - 0.6;
+    const g = new THREE.ExtrudeGeometry(new THREE.Shape(pts), { depth: top - base, bevelEnabled: false });
+    g.rotateX(-Math.PI / 2); g.translate(0, base, 0);
     platGeos.push(g.index ? g.toNonIndexed() : g);
-    colliders.addPolygon(a.outer, 0, 0.9);
+    colliders.addPolygon(a.outer, base, top);
+    if (ctx.floors) ctx.floors.push({ ring: a.outer, heightAt: () => top, kind: 'platform' });
+  }
+
+  // ---------- pale shore band along water edges (draped) ----------
+  {
+    const SH = C('#cdc3a2');
+    for (const a of waterAreas) {
+      const r = a.outer; if (r.length < 4) continue;
+      const segs = [r[0]];
+      for (const p of r) { const q = segs[segs.length - 1]; if (Math.hypot(p[0] - q[0], p[1] - q[1]) >= 3) segs.push(p); }
+      for (let i = 0; i < segs.length - 1; i++) {
+        const [x0, z0] = segs[i], [x1, z1] = segs[i + 1];
+        if (x0 < B.minX - 80 || x0 > B.maxX + 80 || z0 < B.minZ - 80 || z0 > B.maxZ + 80) continue;
+        strip('area', x0, z0, x1, z1, 4.5, 0.05, SH);
+      }
+    }
   }
 
   // ---------- flush merged buffers into meshes ----------
-  const order = { ground: 0, area: 1, road: 2, path: 3, mark: 4, rail: 5 };
+  const order = { area: 1, road: 2, path: 3, mark: 4, rail: 5 };
   for (const [key, b] of bufs) {
+    if (!b.pos.length) continue;
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(b.pos, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(b.nor, 3));
     g.setAttribute('color', new THREE.Float32BufferAttribute(b.col, 3));
-    g.computeVertexNormals();
-    // force upward normals (winding varies by input)
-    const n = g.attributes.normal; for (let i = 0; i < n.count; i++) n.setXYZ(i, 0, 1, 0);
     const m = new THREE.Mesh(g, mats[key]);
     m.receiveShadow = true; m.renderOrder = order[key] ?? 0; m.frustumCulled = false;
     m.name = 'ground-' + key;
-    scene.add(m);
+    scene.add(m); 
   }
   if (platGeos.length) {
     const g = platGeos.length > 1 ? mergeSimple(platGeos) : platGeos[0];
@@ -249,7 +471,6 @@ float vn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
     return o;
   }
 
-  // ---------- water ----------
   const wcv = document.createElement('canvas'); wcv.width = wcv.height = 256;
   {
     const g = wcv.getContext('2d');
@@ -268,27 +489,17 @@ float vn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
     polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
   });
   const wpos = [], wuv = [];
-  const wTri = (a, b, c, y) => {
-    for (const p of [a, c, b]) { wpos.push(p.x, y, -p.y); wuv.push(p.x / 22, -p.y / 22); }
-  };
-  function waterPoly(outer, holes, y) {
-    const clean = r => { const o = r.map(([x, z]) => new THREE.Vector2(x, -z)); if (o.length > 1 && o[0].equals(o[o.length - 1])) o.pop(); return o; };
-    const o = clean(outer); if (o.length < 3) return;
-    const h = (holes || []).map(clean).filter(r => r.length >= 3);
-    const all = o.concat(...h);
-    for (const [i, j, k] of THREE.ShapeUtils.triangulateShape(o, h)) wTri(all[i], all[j], all[k], y);
-  }
-  for (const a of waterAreas) waterPoly(a.outer, a.holes, 0.03);
-  // waterway polylines as ribbons (rivers/canals wide, streams thin)
-  for (const r of canalsRivers) {
-    const w = Math.max(r.width || 2, 1.5);
-    for (let i = 0; i < r.pts.length - 1; i++) {
-      const [x0, z0] = r.pts[i], [x1, z1] = r.pts[i + 1];
-      const L = Math.hypot(x1 - x0, z1 - z0); if (L < 1e-3) continue;
-      const nx = -(z1 - z0) / L * w / 2, nz = (x1 - x0) / L * w / 2;
-      const V = (x, z) => ({ x, y: -z });
-      wTri(V(x0 + nx, z0 + nz), V(x1 + nx, z1 + nz), V(x0 - nx, z0 - nz), 0.025);
-      wTri(V(x0 - nx, z0 - nz), V(x1 + nx, z1 + nz), V(x1 - nx, z1 - nz), 0.025);
+  const WOFF = 0.07;
+  for (const { ring, y } of waterPieces) {
+    const o = cleanRing(ring); if (o.length < 3) continue;
+    for (const [i, j, k] of THREE.ShapeUtils.triangulateShape(o, [])) {
+      let p = o[i], q = o[j], r = o[k];
+      if ((q.y - p.y) * (r.x - p.x) * -1 - (q.x - p.x) * (r.y - p.y) * -1 < 0) [q, r] = [r, q];
+      // (x,-z) -> world (x, y, z); orientation chosen so the normal faces up
+      const ax = p.x, az = -p.y, bx = q.x, bz = -q.y, cx = r.x, cz = -r.y;
+      let tri3 = [[ax, az], [bx, bz], [cx, cz]];
+      if ((bz - az) * (cx - ax) - (bx - ax) * (cz - az) < 0) tri3 = [[ax, az], [cx, cz], [bx, bz]];
+      for (const [x, z] of tri3) { wpos.push(x, y + WOFF, z); wuv.push(x / 22, z / 22); }
     }
   }
   if (wpos.length) {
@@ -304,23 +515,6 @@ float vn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
       wtex.offset.set(t * 0.012, t * 0.007);
       waterMat.emissiveIntensity = 0.9 + Math.sin(t * 0.6) * 0.15;
     });
-  }
-
-  // pale shore band along water edges (under the water surface, outside half visible)
-  {
-    const SH = C('#cdc3a2');
-    for (const a of waterAreas) {
-      const r = a.outer; if (r.length < 4) continue;
-      const pts = r.filter(([x, z]) => x > B.minX - 80 && x < B.maxX + 80 && z > B.minZ - 80 && z < B.maxZ + 80);
-      if (pts.length < 4) continue;
-      const segs = [r[0]];
-      for (const p of r) { const q = segs[segs.length - 1]; if (Math.hypot(p[0] - q[0], p[1] - q[1]) >= 3) segs.push(p); }
-      for (let i = 0; i < segs.length - 1; i++) {
-        const [x0, z0] = segs[i], [x1, z1] = segs[i + 1];
-        if (x0 < B.minX - 80 || x0 > B.maxX + 80 || z0 < B.minZ - 80 || z0 > B.maxZ + 80) continue;
-        ribbonFlat('area', x0, z0, x1, z1, 4.5, 0.027, SH);
-      }
-    }
   }
 
   // ---------- water colliders ----------
@@ -351,7 +545,8 @@ float vn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
       if (nearBridge(x0, z0) || nearBridge(x1, z1) || nearBridge(mx, mz)) continue;
       const L = Math.hypot(x1 - x0, z1 - z0); if (L < 1e-3) continue;
       const nx = -(z1 - z0) / L * t, nz = (x1 - x0) / L * t;
-      colliders.addPolygon([[x0 + nx, z0 + nz], [x1 + nx, z1 + nz], [x1 - nx, z1 - nz], [x0 - nx, z0 - nz]], -5, 5);
+      const gy = H(mx, mz);
+      colliders.addPolygon([[x0 + nx, z0 + nz], [x1 + nx, z1 + nz], [x1 - nx, z1 - nz], [x0 - nx, z0 - nz]], gy - 4, gy + 3);
     }
   }
 }

@@ -13,6 +13,9 @@ in `index.html` (the claude.ai artifact CSP allows cdn.jsdelivr.net/npm and noth
 - Detail priority (landmarks): Dunton Tower; MacOdrum Library + quad; Nicol / Richcraft / Canal;
   Nideyinàn (old Unicentre) / Mackenzie / Minto CASE.
 - Data: OpenStreetMap (Google Earth 3D is not usable). Don't overengineer. Deadline: today.
+- Round 3 (user, 2026-12-04): **the campus is not flat** — real terrain, stairs, underpasses under the O-Train
+  tracks, overhead walkways you walk under (Athletics–Ice House), retaining walls. Outdoor detail matters.
+  The underground tunnel network (OSM ways named "Tunnel A".."Tunnel G", `campusTunnel: true`) is still phase 2: skip it.
 
 ## Run
 ```
@@ -22,10 +25,30 @@ python -I tools/serve.py            # no-cache dev server, then open http://loca
 ```
 Debug URL params: `?fly` (noclip flight), `?at=x,z` (spawn position), `?shot=name` (named camera, see main.js),
 `?shot=custom&cam=x,y,z,lx,ly,lz` (any viewpoint). Screenshot: `bash tools/shot.sh <shot> [extraQuery] [out.png]`.
-Building fields also include `material`, `colour`, `roofColour` (from overrides/OSM, may be '') and `campus` (bool).
+Building fields also include `material`, `colour`, `roofColour`, `windows`, `layer`, `heightSrc` and `campus` (bool).
+Buildings: base = `terrain.minUnder(outer)` (sink walls ~1 m below to hide gaps on slopes), top = base + height,
+bottom of the visible mass = base + minHeight.
+New data (round 3): `roads[]` also have `incline`, `steps` (step_count), `covered`, `tunnelKind`, `campusTunnel`;
+`rail[]` has `layer`, `bridge`, `tunnel`; `barriers[]` {kind: fence|wall|retaining_wall|kerb|cliff, pts, closed, height};
+`areas[]` kinds `mm_bridge|mm_planter|mm_quay|mm_ventilation_shaft`; `points` {bench, lamp, bin, bike, picnic, water,
+crossing, bollard, gate: [[x,z]..], entrance: [[x,z,kind,name]..]}.
 
 ## Coordinates & data (data/campus.json)
-- Metres. x = east, z = south (north is -z), y = up. Origin lat 45.3860 lon -75.6960. Ground is flat y=0.
+- Metres. x = east, z = south (north is -z), y = up. Origin lat 45.3860 lon -75.6960.
+- **Terrain (round 3): ground is NOT flat.** `ctx.terrain.heightAt(x,z)` = ground y (metres above datum 55 m ASL;
+  campus core ~10-19 m, river ~1-3 m). Built by `tools/terrain.py` (City of Ottawa 2 m contours, 4 m grid) into
+  `data/terrain.json`; read by `src/terrain.js` (orchestrator). Also `minUnder(ring)`, `maxUnder(ring)`.
+  Every module must place geometry on the terrain: never assume y=0.
+- **Two-phase load:** `export function prepare(ctx)` (optional) runs for ALL modules before any `build(ctx)`. Only
+  prepare may reshape terrain: `terrain.flatten(ring, y)` (water, plazas, sports fields), `terrain.carveLine(pts,
+  width, y0, y1, blend)` (underpass cuts, ramps). The grid is 4 m, so keep cuts >= 8 m wide. After prepare, heights
+  are final.
+- **Walkable surfaces:** `ctx.floors.push({ ring, heightAt(x,z), kind })` for anything you can stand on that is not
+  terrain (bridge decks, stairs as ramps, plazas raised above ground). The player's ground = the highest floor/terrain
+  at or below feet + step-up. Register floors in build().
+- **Colliders use absolute y:** `colliders.addPolygon(ring, minY, maxY)` with real world y (base = terrain), so you can
+  walk under a building part whose minY is above your head (Athletics–Ice House walkway: `minHeight` 3.2).
+- Shot/`cam=` y values in main.js are metres above the terrain at that x,z.
 - `buildings[]`: {id,name,kind,levels,height,minHeight,outer:[[x,z]..],holes,style,roof}
   outer ring CCW on a north-up map. Extrude trick: `new THREE.Shape(pts.map(([x,z])=>new Vector2(x,-z)))`,
   ExtrudeGeometry depth=h, then `geo.rotateX(-Math.PI/2)` -> footprint at y=0, height along +y.
@@ -64,6 +87,9 @@ Building fields also include `material`, `colour`, `roofColour` (from overrides/
 | src/landmarks/core.js (Dunton, Library, quad) | A6 |
 | src/landmarks/east.js (Nicol, Richcraft, Canal, Nideyinàn, Mackenzie, Minto) | A7 |
 | src/ui.js | A8 HUD/minimap/labels |
+| src/structures.js (stairs, footbridges, outdoor underpasses, rail bridge/portals, walls, fences) | A11 structures |
+| src/props.js (lamps, benches, bins, bike racks, picnic tables, bollards, gates) | A12 street furniture |
+| src/terrain.js, tools/terrain.py, tools/build_data.py | orchestrator |
 | docs/FEEDBACK.md (visual QA) | A9 reviewer |
 | data/overrides.json + accuracy notes | A10 accuracy reviewer |
 

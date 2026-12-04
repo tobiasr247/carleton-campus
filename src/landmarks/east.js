@@ -114,9 +114,12 @@ function addTo(bucket, key, geo) { (bucket.get(key) || bucket.set(key, []).get(k
 
 // ---------- generic building constructor ----------
 // spec: { facade(edgeIdx, edge) -> facade key | {up, gf}, floors, gf, parapet, roof, extras(ctx2) }
-function buildBuilding(b, spec, bucket) {
+function buildBuilding(b, spec, gbucket, env) {
+  const { terrain, floors, colliders } = env;
+  const bucket = new Map(); // geometry in building-local y (0 = base); flushed to gbucket translated by base
   const ring = b.outer.slice();
   if (ring.length > 2 && ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1]) ring.pop();
+  const base = terrain.minUnder(ring); // lowest ground under the footprint: floor level
   const ccw = signedArea(ring) > 0; // x,z area sign; outward normal flips by this
   const levels = spec.levels || b.levels || Math.round(b.height / 4);
   const H = b.height, fh = H / levels;
@@ -136,6 +139,11 @@ function buildBuilding(b, spec, bucket) {
     const nu = Math.max(1, Math.round(e.len / fu.bay)), ng = Math.max(1, Math.round(e.len / fg.bay));
     const topKey = typeof sel === 'string' ? null : sel.top;
     const lowN = Math.min(spec.lowFloors ?? 1, levels), topN = topKey && levels > lowN + 1 ? 1 : 0, midN = levels - lowN - topN;
+    // plinth/skirt: concrete from ~1 m below base down to the lowest ground along this edge (visible on the downhill side)
+    let gmin = base;
+    for (let k = 0; k <= 6; k++) { const t = k / 6, px = e.p[0] + e.dx * t, pz = e.p[1] + e.dz * t; const o = outward(e, ctx2, t, 0.6); gmin = Math.min(gmin, terrain.heightAt(px, pz), terrain.heightAt(o.x, o.z)); }
+    const skirtBot = Math.min(-1, gmin - base - 0.3);
+    addTo(bucket, 'plinth', wallQuad(e.p, e.q, skirtBot, 0.0, 1, 0, 1, flip));
     addTo(bucket, 'f:' + gfKey, wallQuad(e.p, e.q, 0, lowN * fh, ng, 0, lowN, flip));
     if (midN > 0) addTo(bucket, 'f:' + upKey, wallQuad(e.p, e.q, lowN * fh, (lowN + midN) * fh, nu, 0, midN, flip));
     if (topN) addTo(bucket, 'f:' + topKey, wallQuad(e.p, e.q, (levels - 1) * fh, H, Math.max(1, Math.round(e.len / F[topKey].bay)), 0, 1, flip));
@@ -167,11 +175,45 @@ function buildBuilding(b, spec, bucket) {
   const entr = spec.entrances ? spec.entrances.map(([i, t]) => [edges[i], t]) : longest.filter(e => e.len > 9).slice(0, nE).map(e => [e, 0.5]);
   entr.forEach(([e, t], k) => {
     const o = outward(e, ctx2, t, 0.12);
-    addTo(bucket, 'door', box(3.6, 3.0, 0.2, o.x, 0, o.z, o.ang));
-    addTo(bucket, 'doorFrame', box(4.0, 0.5, 0.35, o.x, 3.0, o.z, o.ang));
-    if (k > 0 || spec.entrances) canopy(e, ctx2, bucket, t, 6, 2.8, 3.6);
+    const at = (d) => { const q = outward(e, ctx2, t, d); return terrain.heightAt(q.x, q.z); };
+    const W = 4.4, RISE = 0.17, RUN = 0.32, LAND = 3.0;
+    // floor level at the door: base, or the local ground if that is higher
+    const doorY = Math.max(base, at(0.3)), dr = doorY - base;
+    let n = 0, gEnd = at(LAND + 0.3);
+    if (doorY - gEnd > 0.5) { // door stands well above the ground out front -> landing + steps
+      n = Math.ceil((doorY - gEnd) / RISE); gEnd = at(LAND + n * RUN + 0.3);
+      n = Math.max(1, Math.ceil((doorY - gEnd) / RISE));
+      const rise = (doorY - gEnd) / n;
+      const gl = (d) => outward(e, ctx2, t, d);
+      const quad = (d0, d1) => { const hw = W / 2, a = gl(d0), c = gl(d1); const px = -a.nz * hw, pz = a.nx * hw; const px2 = -c.nz * hw, pz2 = c.nx * hw;
+        return [[a.x + px, a.z + pz], [c.x + px2, c.z + pz2], [c.x - px2, c.z - pz2], [a.x - px, a.z - pz]]; };
+      const sink = Math.max(0.3, doorY - gEnd + 0.3);
+      // landing (solid down to the ground)
+      const lo = gl(LAND / 2 + 0.05);
+      addTo(bucket, 'step', box(W, sink + 0.0, LAND, lo.x, dr - sink, lo.z, o.ang));
+      floors.push({ ring: quad(0.05, LAND + 0.05), heightAt: () => doorY, kind: 'plaza' });
+      for (let i = 1; i <= n; i++) { // step i: top at doorY - i*rise
+        const top = doorY - i * rise, c = gl(LAND + (i - 0.5) * RUN);
+        addTo(bucket, 'step', box(W, top - (gEnd - 0.3), RUN, c.x, top - (gEnd - 0.3) > 0 ? gEnd - 0.3 - base : 0, c.z, o.ang));
+      }
+      const d0 = LAND + 0.05, d1 = LAND + n * RUN, s0 = gl(d0);
+      const ux = gl(d1).x - s0.x, uz = gl(d1).z - s0.z, ul = Math.hypot(ux, uz) || 1;
+      floors.push({ ring: quad(d0, d1), kind: 'stairs', heightAt: (x, z) => { const f = Math.min(1, Math.max(0, ((x - s0.x) * ux + (z - s0.z) * uz) / (ul * ul))); return doorY + (gEnd + rise * 0.0 - doorY) * f; } });
+      for (const sgn of [-1, 1]) { // low side walls
+        const w0 = gl(0.05), w1 = gl(LAND + n * RUN), px = -o.nz * (W / 2 + 0.1) * sgn, pz = o.nx * (W / 2 + 0.1) * sgn;
+        const mx = (w0.x + w1.x) / 2 + px, mz = (w0.z + w1.z) / 2 + pz, L = LAND + n * RUN;
+        addTo(bucket, 'step', box(L, 0.5 + sink, 0.2, mx, dr - sink, mz, o.ang));
+      }
+    }
+    addTo(bucket, 'door', box(3.6, 3.0, 0.2, o.x, dr, o.z, o.ang));
+    addTo(bucket, 'doorFrame', box(4.0, 0.5, 0.35, o.x, dr + 3.0, o.z, o.ang));
+    if (k > 0 || spec.entrances) canopy(e, ctx2, bucket, t, 6, 2.8, 3.6, dr, n ? 0 : Math.min(0, at(2.2) - doorY));
+    ctx2.doors = (ctx2.doors || []).concat([{ x: o.x, z: o.z, doorY, ground: at(LAND + 1), steps: n }]);
   });
   if (spec.extras) spec.extras(ctx2, bucket);
+  for (const [key, geos] of bucket) for (const g of geos) { g.translate(0, base, 0); addTo(gbucket, key, g); }
+  colliders.addPolygon(ring, base - 1.2, base + H + 1);
+  ctx2.base = base;
   return ctx2;
 }
 
@@ -185,13 +227,13 @@ function outward(e, ctx2, t = 0.5, d = 0) {
   if (pointIn(ctx2.ring, px + ox * 1.0, pz + oz * 1.0)) { ox = -ox; oz = -oz; }
   return { x: px + ox * d, z: pz + oz * d, nx: ox, nz: oz, ang: -Math.atan2(e.dz, e.dx) };
 }
-function canopy(e, ctx2, bucket, t, w, depth, y) {
+function canopy(e, ctx2, bucket, t, w, depth, y, yb = 0, postDrop = 0) {
   const o = outward(e, ctx2, t, depth / 2 - 0.2);
-  addTo(bucket, 'canopy', box(w, 0.35, depth, o.x, y, o.z, o.ang));
+  addTo(bucket, 'canopy', box(w, 0.35, depth, o.x, yb + y, o.z, o.ang));
   for (const k of [-1, 1]) {
     const px = o.x + Math.cos(o.ang) * k * (w / 2 - 0.4) + o.nx * (depth / 2 - 0.5);
     const pz = o.z - Math.sin(o.ang) * k * (w / 2 - 0.4) + o.nz * (depth / 2 - 0.5);
-    addTo(bucket, 'canopy', box(0.3, y, 0.3, px, 0, pz));
+    addTo(bucket, 'canopy', box(0.3, y - postDrop, 0.3, px, yb + postDrop, pz));
   }
 }
 
@@ -252,15 +294,17 @@ const SPECS = {
 // ---------- build ----------
 export function build(ctx) {
   const { scene, data } = ctx;
+  const env = { terrain: ctx.terrain, floors: ctx.floors, colliders: ctx.colliders };
   const bucket = new Map();
   for (const style of claims) {
     const b = data.buildings.find(x => x.style === style);
     if (!b) { console.warn('east.js: no building with style', style); continue; }
-    buildBuilding(b, SPECS[style], bucket);
+    const r = buildBuilding(b, SPECS[style], bucket, env);
+    if (ctx.params?.debug || new URLSearchParams(location.search).has('dbg')) console.log('east', style, 'base', r.base.toFixed(2), r.doors);
   }
   const fixed = {
     roof: plain(0x5a5d60, 0.95), trim: plain(0xc9c6bf, 0.9), mech: plain(0x8d9094, 0.8, 0.2),
-    mechTop: plain(0x5a5d60, 0.9), skylight: plain(0x9fc3cf, 0.2, 0.3), door: plain(0xa9cad6, 0.15, 0.2), doorFrame: plain(0x4a5560, 0.5, 0.3), canopy: plain(0x4a5560, 0.5, 0.3), slab: plain(0x7d7a76, 0.8, 0.1),
+    mechTop: plain(0x5a5d60, 0.9), skylight: plain(0x9fc3cf, 0.2, 0.3), door: plain(0xa9cad6, 0.15, 0.2), doorFrame: plain(0x4a5560, 0.5, 0.3), canopy: plain(0x4a5560, 0.5, 0.3), slab: plain(0x7d7a76, 0.8, 0.1), plinth: plain(0x9d9a93, 0.95), step: plain(0xb8b4aa, 0.95),
   };
   const group = new THREE.Group(); group.name = 'landmarks-east';
   for (const [key, geos] of bucket) {

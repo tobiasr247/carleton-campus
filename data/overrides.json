@@ -115,7 +115,8 @@
     "material": "concrete",
     "colour": "#9d978b",
     "roofColour": "#5a5d60",
-    "windows": "ribbon"
+    "windows": "ribbon",
+    "openGround": { "height": 4.5, "faces": "longest", "why": "open concrete-column colonnade under cantilevered upper floors; height is a one-storey photo estimate (ArchitectureBuilding_Carleton_2019.jpg, architecture-800x600-1.jpg)" }
   },
   "Human Computer Interaction Building": {
     "material": "glass",
@@ -306,5 +307,13 @@
     "colour": "#cfcfca",
     "roofColour": "#5a5d60",
     "windows": "deck"
+  },
+  "way/290034613": {
+    "minHeight": 3.2,
+    "height": 6.5,
+    "levels": 1,
+    "material": "concrete",
+    "windows": "ribbon",
+    "why": "elevated walkway between Athletics and Ice House; you walk underneath it"
   }
 }

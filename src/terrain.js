@@ -43,7 +43,34 @@ export async function loadTerrain(url = 'data/terrain.json') {
       if (inside(x, z, ring)) h[i * nx + j] = y;
     }
   }
-  return { heightAt, minUnder, maxUnder, flatten, datum: t.datum, cell, bounds: { x0, z0, x1: x0 + (nx - 1) * cell, z1: z0 + (nz - 1) * cell } };
+  // Carve/raise a corridor along a polyline to a linear profile y0 -> y1 (underpasses, ramps, rail beds).
+  // width = full corridor width; `blend` extra metres each side ease back to the original terrain.
+  function carveLine(pts, width, y0, y1, blend = 6) {
+    let total = 0; const seg = [];
+    for (let a = 0; a < pts.length - 1; a++) { const l = Math.hypot(pts[a + 1][0] - pts[a][0], pts[a + 1][1] - pts[a][1]); seg.push(l); total += l; }
+    const reach = width / 2 + blend;
+    let mnx = Infinity, mxx = -Infinity, mnz = Infinity, mxz = -Infinity;
+    for (const [x, z] of pts) { mnx = Math.min(mnx, x); mxx = Math.max(mxx, x); mnz = Math.min(mnz, z); mxz = Math.max(mxz, z); }
+    const j0 = Math.max(0, Math.floor((mnx - reach - x0) / cell)), j1 = Math.min(nx - 1, Math.ceil((mxx + reach - x0) / cell));
+    const i0 = Math.max(0, Math.floor((mnz - reach - z0) / cell)), i1 = Math.min(nz - 1, Math.ceil((mxz + reach - z0) / cell));
+    for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
+      const x = x0 + j * cell, z = z0 + i * cell;
+      let best = Infinity, along = 0, acc = 0;
+      for (let a = 0; a < pts.length - 1; a++) {
+        const [ax, az] = pts[a], [bx, bz] = pts[a + 1], dx = bx - ax, dz = bz - az, L2 = dx * dx + dz * dz || 1;
+        const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / L2));
+        const d = Math.hypot(x - ax - dx * t, z - az - dz * t);
+        if (d < best) { best = d; along = acc + seg[a] * t; }
+        acc += seg[a];
+      }
+      if (best > reach) continue;
+      const target = y0 + (y1 - y0) * (total ? along / total : 0);
+      const k = best <= width / 2 ? 1 : 1 - (best - width / 2) / blend;
+      const s = k * k * (3 - 2 * k);
+      h[i * nx + j] = h[i * nx + j] * (1 - s) + target * s;
+    }
+  }
+  return { heightAt, minUnder, maxUnder, flatten, carveLine, datum: t.datum, cell, bounds: { x0, z0, x1: x0 + (nx - 1) * cell, z1: z0 + (nz - 1) * cell } };
 }
 
 export function inside(x, z, r) {

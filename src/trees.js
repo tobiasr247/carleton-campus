@@ -25,6 +25,7 @@ function inRing(x, z, ring) {
 
 export function build(ctx) {
   const { THREE, scene, data, colliders } = ctx;
+  const hAt = ctx.terrain.heightAt;
   const rand = rng(20261204);
 
   // ---- geometry helpers -------------------------------------------------
@@ -108,6 +109,37 @@ export function build(ctx) {
     }
     return false;
   };
+  // water polygons + road/rail beds: no trees there
+  const waters = (data.areas || []).filter(a => a.kind === 'water' && a.outer).map(a => {
+    let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9;
+    for (const [x, z] of a.outer) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (z < z0) z0 = z; if (z > z1) z1 = z; }
+    return { a, x0, x1, z0, z1 };
+  });
+  const segs = [];
+  const addLine = (line, half) => {
+    for (let i = 0; i + 1 < line.length; i++) {
+      const [ax, az] = line[i], [bx, bz] = line[i + 1];
+      segs.push({ ax, az, bx, bz, h: half, x0: Math.min(ax, bx) - half, x1: Math.max(ax, bx) + half, z0: Math.min(az, bz) - half, z1: Math.max(az, bz) + half });
+    }
+  };
+  for (const r of data.roads || []) {
+    if (r.bridge || r.tunnel || r.campusTunnel || r.covered || r.kind === 'steps' || r.kind === 'corridor') continue;
+    if ((r.layer || 0) !== 0) continue;
+    const w = r.kind.startsWith('waterway_') ? Math.max(r.width || 4, 4) : (r.width || 3);
+    addLine(r.pts, w / 2 + 0.3);
+  }
+  for (const r of data.rail || []) if (!r.bridge && !r.tunnel && !(r.layer < 0)) addLine(r.pts, 3);
+  const blocked = (x, z) => {
+    for (const w of waters) {
+      if (x < w.x0 || x > w.x1 || z < w.z0 || z > w.z1) continue;
+      if (inRing(x, z, w.a.outer) && !(w.a.holes && w.a.holes.some(h => inRing(x, z, h)))) return true;
+    }
+    for (const g of segs) {
+      if (x < g.x0 || x > g.x1 || z < g.z0 || z > g.z1) continue;
+      if (segD(x, z, g.ax, g.az, g.bx, g.bz) < g.h) return true;
+    }
+    return false;
+  };
   const pts = []; // {x,z,wood}
   for (const [x, z] of data.trees || []) if (!inBuilding(x, z)) pts.push({ x, z, real: true });
   for (const row of data.treeRows || []) {
@@ -168,21 +200,23 @@ export function build(ctx) {
     const rf = { maple: 0.56, oak: 0.7, birch: 0.25, conifer: 0.3 }[v];
     wv = Math.min(wv, 4.5 / (h * w * rf));
     const crownR = h * w * wv * rf;
+    if (blocked(p.x, p.z)) continue;
     if (nearBuilding(p.x, p.z, crownR + 1)) continue;
     const crownBase = v === 'conifer' ? 0.12 : 0.28;
     // trunk
-    dummy.position.set(p.x, 0, p.z); dummy.rotation.set(0, ry, 0);
+    const gy = hAt(p.x, p.z) - 0.15;
+    dummy.position.set(p.x, gy, p.z); dummy.rotation.set(0, ry, 0);
     const th = h * (crownBase + 0.35), tr = Math.max(0.18, h * 0.028) * (v === 'birch' ? 0.7 : 1);
     dummy.scale.set(tr, th, tr); dummy.updateMatrix(); trunkM.push(dummy.matrix.clone());
     trunkC.push(col.set(v === 'birch' ? '#d8d2c4' : '#5a4130').offsetHSL(0, 0, (rand() - .5) * .06).clone());
     // crown
-    dummy.position.set(p.x, h * (v === 'conifer' ? 0.05 : 0.0), p.z);
+    dummy.position.set(p.x, gy + h * (v === 'conifer' ? 0.05 : 0.0), p.z);
     dummy.scale.set(h * w * wv, h, h * w * wv); dummy.updateMatrix();
     const c = hex(base); c.getHSL(hsl);
     c.setHSL(hsl.h + (rand() - .5) * .025, Math.min(1, hsl.s * (0.9 + rand() * .2)), hsl.l * (0.88 + rand() * .24));
     lists[v].push({ m: dummy.matrix.clone(), c });
-    if (!p.wood && v !== 'conifer') leafSpots.push({ x: p.x, z: p.z, r: h * 0.35, base });
-    colliders.addCircle(p.x, p.z, 0.4);
+    if (!p.wood && v !== 'conifer') leafSpots.push({ x: p.x, z: p.z, r: h * 0.3, base });
+    colliders.addCircle(p.x, p.z, 0.4);   // circle colliders are 2D (no y)
   }
 
   // ---- instanced meshes --------------------------------------------------
@@ -201,20 +235,31 @@ export function build(ctx) {
 
   // ---- fallen leaves -----------------------------------------------------
   const leafGeo = new THREE.CircleGeometry(1, 7); leafGeo.rotateX(-Math.PI / 2);
-  const leafMat = new THREE.MeshLambertMaterial({ polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
-    window.__treeTris = Object.fromEntries(Object.keys(lists).map(v=>[v, lists[v].length*geos[v].attributes.position.count/3]).concat([['trunks',trunkM.length*trunkGeo.index.count/3]]));
-  const nLeaf = leafSpots.length * 2;
-  if (nLeaf) {
-    const lm = new THREE.InstancedMesh(leafGeo, leafMat, nLeaf);
-    let i = 0;
-    for (const s of leafSpots) for (let k = 0; k < 2; k++, i++) {
-      const a = rand() * 6.283, d = 1 + Math.sqrt(rand()) * s.r, sz = 0.7 + rand() * 1.3;
-      dummy.position.set(s.x + Math.cos(a) * d, 0.06, s.z + Math.sin(a) * d);
-      dummy.rotation.set(0, rand() * 6.283, 0); dummy.scale.set(sz * 1.3, 1, sz); dummy.updateMatrix();
+  const leafMat = new THREE.MeshLambertMaterial({ transparent: true, opacity: 0.5, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+  window.__treeTris = Object.fromEntries(Object.keys(lists).map(v=>[v, lists[v].length*geos[v].attributes.position.count/3]).concat([['trunks',trunkM.length*trunkGeo.index.count/3]]));
+  const leafPos = [];
+  for (const s of leafSpots) {
+    if (rand() < 0.45) continue;   // sparser
+    const a = rand() * 6.283, d = 1.5 + Math.sqrt(rand()) * s.r;
+    const x = s.x + Math.cos(a) * d, z = s.z + Math.sin(a) * d;
+    if (blocked(x, z) || inBuilding(x, z, 0.8)) continue;
+    leafPos.push([x, z]);
+  }
+  if (leafPos.length) {
+    const lm = new THREE.InstancedMesh(leafGeo, leafMat, leafPos.length);
+    const grass = new THREE.Color('#7f8f45'), up = new THREE.Vector3(0, 1, 0), nrm = new THREE.Vector3();
+    const q = new THREE.Quaternion(), qy = new THREE.Quaternion();
+    leafPos.forEach(([x, z], i) => {
+      const sz = 0.35 + rand() * 0.6;
+      const gx = hAt(x + 0.5, z) - hAt(x - 0.5, z), gz = hAt(x, z + 0.5) - hAt(x, z - 0.5);
+      nrm.set(-gx, 1, -gz).normalize();
+      q.setFromUnitVectors(up, nrm); qy.setFromAxisAngle(up, rand() * 6.283); q.multiply(qy);
+      dummy.position.set(x, hAt(x, z) + 0.05, z); dummy.quaternion.copy(q);
+      dummy.scale.set(sz * 1.3, 1, sz); dummy.updateMatrix(); dummy.quaternion.identity();
       lm.setMatrixAt(i, dummy.matrix);
-      lm.setColorAt(i, hex(pick(rand() < .5 ? pal.orange : pal.red)).offsetHSL(0, 0, (rand() - .5) * .08));
-    }
-    lm.receiveShadow = true; lm.frustumCulled = false; lm.name = 'fallen-leaves'; scene.add(lm);
+      lm.setColorAt(i, hex(pick(rand() < .5 ? pal.orange : pal.red)).lerp(grass, 0.45 + rand() * 0.2));
+    });
+    lm.frustumCulled = false; lm.name = 'fallen-leaves'; scene.add(lm);
   }
 
   // ---- falling leaves near camera ---------------------------------------
@@ -240,7 +285,7 @@ export function build(ctx) {
       let dx = s.x - cx, dz = s.z - cz;
       if (dx > R) s.x -= 2 * R; else if (dx < -R) s.x += 2 * R;
       if (dz > R) s.z -= 2 * R; else if (dz < -R) s.z += 2 * R;
-      dummy.position.set(s.x, s.y, s.z);
+      dummy.position.set(s.x, hAt(s.x, s.z) + s.y, s.z);
       dummy.rotation.set(s.rot, s.ph, s.rot * 0.7); dummy.scale.setScalar(1); dummy.updateMatrix();
       fl.setMatrixAt(i, dummy.matrix);
     }

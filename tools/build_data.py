@@ -148,7 +148,8 @@ def main():
         return [proj(nodes[n]["lat"], nodes[n]["lon"]) for n in w.get("nodes", []) if n in nodes]
 
     out = {"origin": {"lat": ORIGIN[0], "lon": ORIGIN[1]}, "buildings": [], "roads": [], "areas": [],
-           "rail": [], "trees": [], "treeRows": []}
+           "rail": [], "trees": [], "treeRows": [], "barriers": [],
+           "points": {k: [] for k in ("bench", "lamp", "bin", "bike", "picnic", "water", "crossing", "bollard", "gate", "entrance")}}
 
     for w in ways.values():
         t = w.get("tags")
@@ -188,12 +189,13 @@ def main():
             if kind == "roof":
                 minh, h = max(minh, 3.0), max(h, 4.0)
             b = {"id": w["id"], "name": name, "kind": kind, "levels": levels, "height": round(h, 1), "heightSrc": src,
-                 "minHeight": round(minh, 1), "outer": orient(pts, True), "holes": [],
+                 "minHeight": round(minh, 1), "layer": int(num(t.get("layer")) or 0), "outer": orient(pts, True), "holes": [],
                  "style": o.get("style", ""), "roof": t.get("roof:shape", "flat"),
                  "material": o.get("material", t.get("building:material", "")),
                  "colour": o.get("colour", t.get("building:colour", "")),
                  "roofColour": o.get("roofColour", t.get("roof:colour", "")),
                  "windows": o.get("windows", ""),
+                 "openGround": o.get("openGround"),
                  "campus": kind in ("university", "dormitory", "public", "service") or bool(o)}
             out["buildings"].append(b)
             continue
@@ -203,15 +205,31 @@ def main():
                 out["roads"].append({"id": w["id"], "kind": hw, "name": t.get("name", ""),
                                      "width": ROAD_WIDTH[hw], "surface": t.get("surface", ""),
                                      "bridge": t.get("bridge") == "yes", "tunnel": t.get("tunnel", "no") != "no",
+                                     "tunnelKind": t.get("tunnel", ""), "covered": t.get("covered") == "yes",
+                                     "campusTunnel": t.get("tunnel") == "yes" and t.get("name", "").startswith("Tunnel "),
+                                     "incline": t.get("incline", ""), "steps": int(num(t.get("step_count")) or 0),
                                      "layer": int(num(t.get("layer")) or 0), "pts": pts})
             continue
         if t.get("railway") in ("light_rail", "rail"):
             out["rail"].append({"id": w["id"], "pts": pts, "tunnel": t.get("tunnel", "no") != "no",
-                                "bridge": t.get("bridge") == "yes"})
+                                "bridge": t.get("bridge") == "yes", "layer": int(num(t.get("layer")) or 0),
+                                "embankment": t.get("embankment") == "yes", "cutting": t.get("cutting") == "yes"})
             continue
         if t.get("railway") == "platform" and closed:
             out["areas"].append({"id": w["id"], "kind": "platform", "name": t.get("name", ""),
                                  "outer": orient(pts, True), "holes": []})
+            continue
+        if "barrier" in t and "building" not in t:
+            out["barriers"].append({"id": w["id"], "kind": t["barrier"], "pts": pts, "closed": closed,
+                                    "height": num(t.get("height")) or {"fence": 1.5, "wall": 1.2, "retaining_wall": 1.5,
+                                                                      "kerb": 0.15, "hedge": 1.2, "guard_rail": 0.8}.get(t["barrier"], 1.0)})
+            continue
+        if t.get("natural") == "cliff":
+            out["barriers"].append({"id": w["id"], "kind": "cliff", "pts": pts, "closed": closed, "height": num(t.get("height")) or 3.0})
+            continue
+        if "man_made" in t and closed and t["man_made"] in ("bridge", "planter", "pier", "quay", "ventilation_shaft"):
+            out["areas"].append({"id": w["id"], "kind": "mm_" + t["man_made"], "name": t.get("name", ""),
+                                 "outer": orient(pts, True), "holes": [], "layer": int(num(t.get("layer")) or 0)})
             continue
         if t.get("natural") == "tree_row":
             out["treeRows"].append({"id": w["id"], "pts": pts})
@@ -225,6 +243,15 @@ def main():
         if k and closed:
             out["areas"].append({"id": w["id"], "kind": k, "name": t.get("name", ""),
                                  "outer": orient(pts, True), "holes": [], "sport": t.get("sport", "")})
+
+    # Unnamed tunnel ways that share a node with the named campus tunnels ("Tunnel A".."G") are part of the
+    # underground network too (phase 2).
+    tnodes = {n for w in ways.values() if w.get("tags", {}).get("tunnel") == "yes"
+              and w["tags"].get("name", "").startswith("Tunnel ") for n in w.get("nodes", [])}
+    for r in out["roads"]:
+        w = ways.get(r["id"], {})
+        if r.get("tunnel") and not r.get("campusTunnel") and r.get("layer", 0) < 0 and tnodes & set(w.get("nodes", [])):
+            r["campusTunnel"] = True
 
     for e in raw["elements"]:
         if e["type"] == "relation" and area_kind(e.get("tags", {})) == "water":
@@ -240,6 +267,17 @@ def main():
                                                for h in stitch(inners)]})
         if e["type"] == "node" and e.get("tags", {}).get("natural") == "tree":
             out["trees"].append(proj(e["lat"], e["lon"]))
+        if e["type"] == "node" and e.get("tags"):
+            t = e["tags"]
+            k = ({"bench": "bench", "bicycle_parking": "bike", "waste_basket": "bin", "drinking_water": "water"}.get(t.get("amenity"))
+                 or ("picnic" if t.get("leisure") == "picnic_table" else None)
+                 or {"street_lamp": "lamp", "crossing": "crossing"}.get(t.get("highway"))
+                 or {"bollard": "bollard", "gate": "gate", "lift_gate": "gate"}.get(t.get("barrier"))
+                 or ("entrance" if "entrance" in t else None))
+            if k == "entrance":
+                out["points"][k].append(proj(e["lat"], e["lon"]) + [t["entrance"], t.get("name", "")])
+            elif k:
+                out["points"][k].append(proj(e["lat"], e["lon"]))
 
     xs = [p[0] for b in out["buildings"] for p in b["outer"]]
     zs = [p[1] for b in out["buildings"] for p in b["outer"]]

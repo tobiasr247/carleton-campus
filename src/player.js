@@ -1,17 +1,18 @@
 // A1 — colliders + first-person controller.
-const R = 0.35, EYE = 1.7, CELL = 20, MIN_WALL = 0.5;
+const R = 0.35, EYE = 1.7, CELL = 20, STEP = 0.45, MAX_SLOPE = 1.0; // MAX_SLOPE = rise/run (45 deg)
 const WALK = 4.5, SPRINT = 9, FLY = 30, G = 22, JUMP = 7.2;
 
 export function createColliders() {
   const polys = [], circles = [];
   return {
     polys, circles,
-    addPolygon(ring, minY = 0, maxY = 1e9) {
+    // minY/maxY are ABSOLUTE world y (missing = infinite).
+    addPolygon(ring, minY = -1e9, maxY = 1e9) {
       let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9;
       for (const p of ring) { if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0]; if (p[1] < z0) z0 = p[1]; if (p[1] > z1) z1 = p[1]; }
       polys.push({ ring, minY, maxY, x0, x1, z0, z1 });
     },
-    addCircle(x, z, r) { circles.push({ x, z, r }); },
+    addCircle(x, z, r, minY = -1e9, maxY = 1e9) { circles.push({ x, z, r, minY, maxY }); },
   };
 }
 
@@ -22,6 +23,29 @@ function pointInRing(x, z, ring) {
     if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) inside = !inside;
   }
   return inside;
+}
+
+// Ground model: terrain + registered floors. groundAt(x,z,feet) = highest surface at or below feet + STEP.
+export function createGround(terrain, floors) {
+  const th = terrain ? (x, z) => terrain.heightAt(x, z) : () => 0;
+  function prep(f) {
+    let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9;
+    for (const p of f.ring) { if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0]; if (p[1] < z0) z0 = p[1]; if (p[1] > z1) z1 = p[1]; }
+    f._b = [x0, x1, z0, z1];
+  }
+  function groundAt(x, z, feet = 1e9) {
+    let g = th(x, z);
+    if (floors) for (const f of floors) {
+      if (!f._b) prep(f);
+      const b = f._b;
+      if (x < b[0] || x > b[1] || z < b[2] || z > b[3]) continue;
+      if (!pointInRing(x, z, f.ring)) continue;
+      const h = f.heightAt(x, z);
+      if (h > g && h <= feet + STEP) g = h;
+    }
+    return g;
+  }
+  return { groundAt, terrainAt: th };
 }
 
 // Collision world: lazily built uniform grid over polys + circles.
@@ -41,7 +65,6 @@ export function createWorld(colliders) {
         p.x0 = p.z0 = 1e9; p.x1 = p.z1 = -1e9;
         for (const q of p.ring) { p.x0 = Math.min(p.x0, q[0]); p.x1 = Math.max(p.x1, q[0]); p.z0 = Math.min(p.z0, q[1]); p.z1 = Math.max(p.z1, q[1]); }
       }
-      if (p.maxY < MIN_WALL) continue;
       for (let cx = Math.floor(p.x0 / CELL); cx <= Math.floor(p.x1 / CELL); cx++)
         for (let cz = Math.floor(p.z0 / CELL); cz <= Math.floor(p.z1 / CELL); cz++) add(cx, cz, 0, p);
     }
@@ -61,6 +84,7 @@ export function createWorld(colliders) {
         for (let i = 0; i < c.length; i += 2) {
           const o = c[i + 1];
           if (o._s === stamp) continue; o._s = stamp;
+          if (o.minY > feetY + EYE || o.maxY < feetY + 0.05) continue; // no vertical overlap with [feet, head]
           if (c[i] === 1) {
             const dx = pos.x - o.x, dz = pos.z - o.z, rr = o.r + R, d2 = dx * dx + dz * dz;
             if (d2 < rr * rr) {
@@ -68,7 +92,6 @@ export function createWorld(colliders) {
               pos.x = o.x + (dx / d || 1) * rr; pos.z = o.z + (dz / d) * rr; any = true;
             }
           } else {
-            if (o.minY > feetY + EYE || o.maxY < feetY + 0.05) continue;
             if (pos.x < o.x0 - R || pos.x > o.x1 + R || pos.z < o.z0 - R || pos.z > o.z1 + R) continue;
             if (pushOutOfPoly(pos, o.ring)) any = true;
           }
@@ -115,20 +138,22 @@ function pushOutOfPoly(pos, ring) {
 }
 
 // Find nearest free spot to (x,z) by spiral search.
-export function findFree(world, x, z, feetY = 0) {
+// gfn(x,z) -> feet y at a candidate spot (default 0; pass terrain/ground height on real terrain).
+export function findFree(world, x, z, gfn = 0) {
+  const fy = (a, b) => typeof gfn === 'function' ? gfn(a, b) : gfn;
   const p = { x, z };
-  world.resolve(p, feetY);
-  if (!world.blocked(p.x, p.z, feetY)) return p;
+  world.resolve(p, fy(x, z));
+  if (!world.blocked(p.x, p.z, fy(p.x, p.z))) return p;
   for (let r = 1; r < 80; r += 1)
     for (let a = 0; a < 16; a++) {
       const q = { x: x + Math.cos(a / 16 * 6.2832) * r, z: z + Math.sin(a / 16 * 6.2832) * r };
-      if (!world.blocked(q.x, q.z, feetY)) return q;
+      if (!world.blocked(q.x, q.z, fy(q.x, q.z))) return q;
     }
   return { x, z };
 }
 
 // Default spawn: open ground in front of MacOdrum Library, facing Dunton Tower.
-export function defaultSpawn(data, world) {
+export function defaultSpawn(data, world, gfn = () => 0) {
   const find = re => data.buildings.find(b => re.test(b.name || ''));
   const cen = b => { let x = 0, z = 0; for (const p of b.outer) { x += p[0]; z += p[1]; } return [x / b.outer.length, z / b.outer.length]; };
   const lib = find(/macodrum/i), dun = find(/dunton/i);
@@ -137,12 +162,12 @@ export function defaultSpawn(data, world) {
   const [dx, dz] = dun ? cen(dun) : [lx, lz - 100];
   const base = Math.atan2(dz - lz, dx - lx);
   const clear = (x, z) => {
-    if (world.blocked(x, z, 0)) return false;
+    if (world.blocked(x, z, gfn(x, z))) return false;
     for (const b of data.buildings) { // also keep 1.5 m off any footprint
       if (pointInRing(x, z, b.outer)) return false;
     }
     for (const [ox, oz] of [[1.5, 0], [-1.5, 0], [0, 1.5], [0, -1.5]])
-      if (world.blocked(x + ox, z + oz, 0)) return false;
+      if (world.blocked(x + ox, z + oz, gfn(x + ox, z + oz))) return false;
     return true;
   };
   for (let r = 6; r <= 60; r += 3) {
@@ -156,7 +181,7 @@ export function defaultSpawn(data, world) {
       }
     }
   }
-  const f = findFree(world, lx, lz);
+  const f = findFree(world, lx, lz, gfn);
   return { x: f.x, z: f.z, yaw: 0 };
 }
 
@@ -165,9 +190,11 @@ export function build(ctx) {
   if (params.has('shot')) return;
 
   const world = createWorld(colliders);
+  const ground = createGround(ctx.terrain, ctx.floors);
+  const gTerr = (x, z) => ground.terrainAt(x, z);
   const fly = params.has('fly');
   const pos = camera.position;
-  let yaw = 0, pitch = 0, vy = 0, onGround = true, bob = 0, eyeY = EYE;
+  let yaw = 0, pitch = 0, vy = 0, onGround = true, bob = 0, feet = 0, stepOff = 0;
   const vel = { x: 0, z: 0 };
   const keys = {};
 
@@ -176,17 +203,18 @@ export function build(ctx) {
   const at = params.get('at');
   if (at) {
     const [sx, sz] = at.split(',').map(Number);
-    if (Number.isFinite(sx) && Number.isFinite(sz)) { const f = findFree(world, sx, sz); spawn = { x: f.x, z: f.z, yaw: 0 }; }
+    if (Number.isFinite(sx) && Number.isFinite(sz)) { const f = findFree(world, sx, sz, gTerr); spawn = { x: f.x, z: f.z, yaw: 0 }; }
   }
-  if (!spawn) spawn = defaultSpawn(data, world);
-  pos.set(spawn.x, EYE, spawn.z); yaw = spawn.yaw;
+  const place = (x, z) => { pos.x = x; pos.z = z; feet = ground.groundAt(x, z, gTerr(x, z) + STEP); pos.y = feet + EYE; vy = 0; onGround = true; stepOff = 0; };
+  spawn = spawn || defaultSpawn(data, world, gTerr);
+  place(spawn.x, spawn.z); yaw = spawn.yaw;
 
   ctx.player = {
     position: pos,
     get yaw() { return yaw; },
     teleport(x, z, y = yaw) {
-      const f = findFree(world, x, z, 0);
-      pos.x = f.x; pos.z = f.z; pos.y = eyeY = EYE; vy = 0; onGround = true; vel.x = vel.z = 0; yaw = y;
+      const f = findFree(world, x, z, gTerr);
+      place(f.x, f.z); vel.x = vel.z = 0; yaw = y;
     },
   };
 
@@ -230,8 +258,8 @@ export function build(ctx) {
     dt = Math.min(dt, 0.05);
     if (first) { // colliders were filled after our build: make sure the spawn is still free
       first = false;
-      if (!at) { const s = defaultSpawn(data, world); pos.set(s.x, EYE, s.z); yaw = s.yaw; }
-      else { const f = findFree(world, pos.x, pos.z); pos.x = f.x; pos.z = f.z; }
+      if (!at) { const s = defaultSpawn(data, world, gTerr); place(s.x, s.z); yaw = s.yaw; }
+      else { const f = findFree(world, pos.x, pos.z, gTerr); place(f.x, f.z); }
     }
     const f = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0);
     const s = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0);
@@ -244,26 +272,53 @@ export function build(ctx) {
     const k = 1 - Math.exp(-(wl > 0 ? 10 : 12) * dt); // smooth accel/decel
     vel.x += (tx - vel.x) * k; vel.z += (tz - vel.z) * k;
 
-    pos.y = eyeY;
-    pos.x += vel.x * dt; pos.z += vel.z * dt;
     const hs = Math.hypot(vel.x, vel.z);
 
     if (fly) {
-      pos.y += ((keys.Space ? 1 : 0) - (keys.KeyC ? 1 : 0)) * FLY * dt;
-      if (pos.y < 0.5) pos.y = 0.5;
-      bob = 0;
+      feet += ((keys.Space ? 1 : 0) - (keys.KeyC ? 1 : 0)) * FLY * dt;
+      pos.x += vel.x * dt; pos.z += vel.z * dt;
+      const fmin = gTerr(pos.x, pos.z) - EYE + 0.5;
+      if (feet < fmin) feet = fmin;
+      pos.y = feet + EYE; bob = 0; stepOff = 0;
     } else {
+      // horizontal move, per axis so blocked/too-steep directions slide
+      const passable = (x0, z0, x1, z1) => {
+        const gN = ground.groundAt(x1, z1, feet);
+        if (gN > feet + STEP) return false;                       // wall-like rise
+        if (onGround) {                                           // terrain steeper than ~45 deg: no climbing
+          const tN = gTerr(x1, z1);
+          if (gN <= tN + 1e-6 && tN - gTerr(x0, z0) > Math.hypot(x1 - x0, z1 - z0) * MAX_SLOPE + 0.02) return false;
+        }
+        return true;
+      };
+      const dx = vel.x * dt, dz = vel.z * dt;
+      if (dx && passable(pos.x, pos.z, pos.x + dx, pos.z)) pos.x += dx; else vel.x *= 0.5;
+      if (dz && passable(pos.x, pos.z, pos.x, pos.z + dz)) pos.z += dz; else vel.z *= 0.5;
+      world.resolve(pos, feet);
+
+      // vertical
+      const g = ground.groundAt(pos.x, pos.z, feet);
+      const prev = feet, wasGround = onGround;
       if (keys.Space && onGround) { vy = JUMP; onGround = false; }
-      vy -= G * dt;
-      let feet = pos.y - EYE + vy * dt;
-      if (feet <= 0) { feet = 0; vy = 0; onGround = true; } else onGround = false;
+      if (onGround) {
+        if (feet - g <= 0.5 + hs * dt * 1.5) feet = g; else { onGround = false; vy = 0; } // snap down slopes/steps; else fall
+      }
+      if (!onGround) {
+        vy -= G * dt;
+        let nf = feet + vy * dt;
+        if (nf <= g) { nf = g; if (vy <= 0) { vy = 0; onGround = true; } }
+        feet = nf;
+      }
       if (onGround) bob += hs * dt * 1.6;
-      pos.y = feet + EYE;
+      // soften stair/kerb pops on the camera only
+      const d = prev - feet;
+      if (wasGround && onGround && Math.abs(d) > 0.1) stepOff = Math.max(-0.6, Math.min(0.6, stepOff + d));
+      stepOff *= Math.exp(-14 * dt);
+      pos.y = feet + EYE + stepOff;
       world.resolve(pos, feet);
     }
     const bobY = !fly && onGround ? Math.sin(bob * 2.2) * 0.035 * Math.min(1, hs / WALK) : 0;
     camera.rotation.set(pitch, yaw, 0, 'YXZ');
-    eyeY = pos.y;
-    pos.y = eyeY + bobY;
+    pos.y += bobY;
   });
 }

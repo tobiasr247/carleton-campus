@@ -73,18 +73,38 @@ export function build(ctx) {
   g.fillStyle = '#d9d6cc'; g.fillRect(0, 0, W, H);
   const AREA = { grass: '#b5cf9a', wood: '#93b87a', water: '#7fb3e0', pool: '#7fb3e0', wetland: '#a6c9b8', parking: '#bdbdbd', pitch: '#a3d18a' };
   for (const a of ctx.data.areas) { if (!AREA[a.kind]) continue; g.fillStyle = AREA[a.kind]; g.beginPath(); ring(a.outer); (a.holes || []).forEach(ring); g.fill('evenodd'); }
-  const road = (kinds, w, col, cap) => { g.strokeStyle = col; g.lineWidth = w * S; g.lineCap = g.lineJoin = 'round'; for (const r of ctx.data.roads) { if (!kinds.includes(r.kind) || r.bridge && 0) continue; g.beginPath(); r.pts.forEach(([x, z], i) => i ? g.lineTo(px(x), pz(z)) : g.moveTo(px(x), pz(z))); g.stroke(); } };
+  const T = ctx.terrain;
+  if (T && T.heightAt) { // hillshade, rendered once (2 m cells, light from NW)
+    const cs = 2, gw = Math.ceil(W / S / cs), gh = Math.ceil(H / S / cs), hs = document.createElement('canvas'); hs.width = gw; hs.height = gh;
+    const hx = hs.getContext('2d'), im = hx.createImageData(gw, gh), hgt = (i, j) => T.heightAt(bd.minX - PAD + i * cs, bd.minZ - PAD + j * cs);
+    for (let j = 0; j < gh; j++) for (let i = 0; i < gw; i++) {
+      const dx = (hgt(i + 1, j) - hgt(i - 1, j)) / (2 * cs), dz = (hgt(i, j + 1) - hgt(i, j - 1)) / (2 * cs);
+      const sh = Math.max(-1, Math.min(1, (dx + dz) * 1.6)); // + = facing away from NW light -> dark
+      const o = (j * gw + i) * 4, v = sh > 0 ? 40 : 255; im.data[o] = im.data[o + 1] = im.data[o + 2] = v; im.data[o + 3] = Math.abs(sh) * (sh > 0 ? 150 : 70);
+    }
+    hx.putImageData(im, 0, 0); g.imageSmoothingEnabled = true; g.drawImage(hs, 0, 0, W, H);
+  }
+  const lines = r => { g.beginPath(); r.pts.forEach(([x, z], i) => i ? g.lineTo(px(x), pz(z)) : g.moveTo(px(x), pz(z))); };
+  const road = (kinds, w, col, cap) => { g.strokeStyle = col; g.lineWidth = w * S; g.lineCap = g.lineJoin = 'round'; for (const r of ctx.data.roads) { if (!kinds.includes(r.kind) || r.campusTunnel) continue; g.beginPath(); r.pts.forEach(([x, z], i) => i ? g.lineTo(px(x), pz(z)) : g.moveTo(px(x), pz(z))); g.stroke(); } };
   road(['waterway_river', 'waterway_canal', 'waterway_stream'], 8, '#7fb3e0');
-  road(['footway', 'path', 'cycleway', 'steps'], 2, '#f4efe4');
+  road(['footway', 'path', 'cycleway'], 2, '#f4efe4');
+  // stairs: short hatch ticks across the way
+  g.strokeStyle = '#6b5f52'; g.lineWidth = 1; g.lineCap = 'butt';
+  for (const r of ctx.data.roads) { if (r.kind !== 'steps' || r.campusTunnel) continue; g.fillStyle = '#f4efe4';
+    for (let i = 1; i < r.pts.length; i++) { const [ax, az] = r.pts[i - 1], [bx, bz] = r.pts[i], L = Math.hypot(bx - ax, bz - az) || 1, ux = (bx - ax) / L, uz = (bz - az) / L, hw = 1.6 * S;
+      g.beginPath(); for (let d = 0; d <= L; d += 0.9) { const X = px(ax + ux * d), Z = pz(az + uz * d); g.moveTo(X - uz * hw, Z + ux * hw); g.lineTo(X + uz * hw, Z - ux * hw); } g.stroke(); } }
   road(['service', 'residential', 'unclassified'], 5, '#fff');
   road(['tertiary', 'secondary', 'secondary_link', 'primary', 'primary_link', 'trunk', 'trunk_link'], 9, '#f2c36b');
+  // bridges: dark casing + light deck, drawn over the ways beneath
+  for (const r of ctx.data.roads) { if (!r.bridge || r.campusTunnel || r.kind === 'steps' || r.kind.startsWith('waterway')) continue; const w = Math.max(2.5, r.width || 3);
+    g.lineCap = 'butt'; g.lineJoin = 'round'; g.strokeStyle = '#4a4540'; g.lineWidth = (w + 1.6) * S; lines(r); g.stroke(); g.strokeStyle = '#efe8d8'; g.lineWidth = w * S; lines(r); g.stroke(); }
   for (const o of bs) { g.fillStyle = o.b.campus ? '#5b5b63' : '#c3b9ad'; g.beginPath(); ring(o.b.outer); g.fill(); if (o.b.campus) { g.strokeStyle = '#2a2a30'; g.lineWidth = 1; g.stroke(); } }
   g.fillStyle = '#c8c8d0'; g.beginPath(); for (const o of bs) if (o.name === 'Dunton Tower') ring(o.b.outer); g.fill();
 
   // --- state ---
   const cam = ctx.camera, dir = new ctx.THREE.Vector3();
   const pose = () => { const p = ctx.player && ctx.player.position || cam.position; cam.getWorldDirection(dir); return { x: p.x, z: p.z, yaw: Math.atan2(-dir.x, -dir.z) }; };
-  let mapOpen = false, helpOpen = false, locName = '', locT = 0;
+  let mapOpen = false, helpOpen = false, locName = '', locT = 0, elTxt = '';
 
   function drawMini(p) {
     const R = 200, k = 0.8; // canvas px per metre (400 px canvas)
@@ -173,7 +193,10 @@ export function build(ctx) {
     nEl.style.transform = `translate(${Math.sin(p.yaw) * 103}px,${-Math.cos(p.yaw) * 103}px)`;
     acc += dt; if (acc > 0.25) {
       acc = 0; const n = nearest(p);
-      if (n !== locName) { locName = n; if (n) { locEl.textContent = n; locEl.classList.add('on'); locT = 5; } else locEl.classList.remove('on'); }
+      const pp = ctx.player && ctx.player.position, T2 = ctx.terrain, el = pp && T2 ? Math.round(pp.y - 1.7 + T2.datum) : null;
+      if (n !== locName) { locName = n; if (n) { elTxt = ''; locEl.classList.add('on'); locT = 5; } else locEl.classList.remove('on'); }
+      if (n && el !== null && el + '' !== elTxt) { elTxt = el + ''; locEl.innerHTML = ''; locEl.append(n); const e = document.createElement('small'); e.style.cssText = 'display:block;font-size:11px;opacity:.7;font-weight:500'; e.textContent = el + ' m elev.'; locEl.appendChild(e); }
+      else if (n && el === null && !elTxt) { elTxt = '-'; locEl.textContent = n; }
       if (mapOpen) drawMap();
     }
     if (locT > 0 && (locT -= dt) <= 0) locEl.classList.remove('on');
