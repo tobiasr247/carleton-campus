@@ -1,7 +1,7 @@
 // Orchestrator-owned. Boots renderer, loads data, builds each world module, runs the loop.
 import * as THREE from 'three';
 import * as player from './player.js';
-import { loadTerrain } from './terrain.js';
+import { loadTerrain, inside } from './terrain.js';
 
 const params = new URLSearchParams(location.search);
 const loadmsg = document.getElementById('loadmsg');
@@ -100,9 +100,19 @@ async function boot() {
   const cam = params.get('cam')?.split(',').map(Number);
   const shot = cam && cam.length === 6 ? { pos: cam.slice(0, 3), look: cam.slice(3) } : SHOTS[params.get('shot')];
   if (shot) { // shot/cam y values are metres above the terrain at that x,z
-    const H = ctx.terrain.heightAt;
+    const H = ctx.terrain.heightAt; H.minUnder = ctx.terrain.minUnder;
     camera.position.set(shot.pos[0], shot.pos[1] + H(shot.pos[0], shot.pos[2]), shot.pos[2]);
     camera.lookAt(shot.look[0], shot.look[1] + H(shot.look[0], shot.look[2]), shot.look[2]);
+    // A camera inside a footprint sees through back-face-culled walls (parapets look like floating slabs).
+    const [cx, , cz] = shot.pos, cy = camera.position.y;
+    const inBldg = ctx.data.buildings.find(b => inside(cx, cz, b.outer) && cy < H.minUnder(b.outer) + b.height);
+    if (inBldg) {
+      const msg = `CAMERA INSIDE BUILDING: ${inBldg.name || inBldg.id} — move the camera`;
+      console.warn(msg);
+      const el = Object.assign(document.createElement('div'), { textContent: msg });
+      el.style.cssText = 'position:fixed;top:60px;left:50%;transform:translateX(-50%);background:#c8102e;color:#fff;font:bold 16px sans-serif;padding:6px 12px;z-index:99';
+      document.body.appendChild(el);
+    }
   }
   document.getElementById('loading').style.display = 'none';
 

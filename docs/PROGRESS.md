@@ -28,3 +28,11 @@
 - R3 A6 (landmarks/core.js): Dunton + Library seated on terrain.minUnder (sunk 1 m), library plaza/entrance landing + Dunton apron graded in prepare(); library entrance steps + ramp + side walls registered as ctx.floors; limestone-boulder mulch beds; props/pavers/sign on heightAt; colliders absolute y.
 - A3 (r3): ground.js on terrain: 4 m terrain mesh (16 m beyond campus, skirts, far plane), water polygons flattened per chunk in prepare (canal/locks stepped), roads/paths/areas/rail draped <=4 m with terrain normals, platforms/bank colliders absolute-y; skips steps/bridge/tunnel. Shots docs/shots/r3-a3-*.png
 - 2026-12-04 [A11] structures.js: 43 stair flights (+floor ramps, cheeks, rails, covered roofs), 7 outdoor underpass cuts w/ retaining walls + carried deck, road/foot/rail bridges (O-Train truss, piers), rail tunnel portals, fences/walls/retaining walls/kerbs; ~45k tris, ~10 draw calls. Shots docs/shots/r3-a11-*.png
+- R3 A2 wave2: openGround colonnade (recessed 3 m, columns, soffit, inset colliders) in buildings.js
+- A7 wave3: Richcraft/Canal colours + emissive floor (0.14) in east.js
+- (A1, r3) first-person body (src/player.js createAvatar): merged 1-draw-call mesh, shadow caster, hidden in ?fly/?shot; debug ?look=down / ?pitch=deg; shot=none now builds the player
+- 2026-12-04 [A11 wave2] features.json built (14/16; 2 skipped), stair treads (light nosing), underpass walls #b9b5aa + soffit + cut-top rails, stone slope walls on library paths; structures ~59k tris.
+- R3 A2 wave3: glassband walkway corridor + columns, lighter generic glass, parapet z-fight fix, piers, Ice House red entrance
+- A4 trees (r3): terrain-seated, no trees in water/on road+rail beds, subtle sloped fallen leaves; wave 3: clear trunks, smaller 3-lobe crowns, yellow-orange palette, residence-quad + lawn fill trees (~200k tree tris).
+- R3 wave3 A6: MacOdrum entrance (canopy, steps+rails, red sign, silver panels, mulch+boulders; ramp left to A11), Dunton lighter glass/piers #8b7d70/lit lobby. FEEDBACK items ticked.
+- (orchestrator) Round 3 wave 3 integrated: residence-quad "floating slabs" were a camera inside Teraanga Commons, not geometry; added an inside-building camera warning in main.js; Loeb brick #7a3f2e; checked 83 calls / 697k tris / 60 fps / 0 errors; scorecard updated in docs/AGENTS.md.

@@ -158,8 +158,8 @@ function libFront(ring) {
 // entrance geometry: landing at the library floor, ~5 steps + a ramp down to the plaza level
 function libPlan(f, lb, plazaY) {
   const rise = Math.max(0.4, lb - plazaY), N = Math.max(3, Math.ceil(rise / 0.17)), n = N - 1, riser = rise / N;
-  const o0 = f.D + 2.5, oS = o0 + n * 0.3, rLen = rise / 0.0833;
-  return { lb, plazaY, rise, N, n, riser, o0, oS, rLen };
+  const o0 = f.D + 2.5, oS = o0 + n * 0.3;
+  return { lb, plazaY, rise, N, n, riser, o0, oS };
 }
 
 export function prepare(ctx) {
@@ -178,8 +178,7 @@ export function prepare(ctx) {
     for (let s = -12; s <= 12; s += 4) for (let o = f.D + 4; o <= f.D + 20; o += 4) { const [x, z] = f.P2(s, o); sum += terrain.heightAt(x, z); cnt++; }
     const plazaY = Math.min(lb - 0.5, Math.max(lb - 1.4, sum / cnt));
     const pl = libPlan(f, lb, plazaY);
-    terrain.flatten(f.rect(-12, 12, 1, pl.o0), lb);                       // entrance landing
-    terrain.flatten(f.rect(-20, 20, pl.o0, pl.oS + 20), plazaY);          // library plaza + planting beds
+    terrain.flatten(f.rect(-26, 20, 1.5, pl.oS + 20), plazaY);          // library plaza + planting beds
     S.lib = { lb, plazaY };
   }
 }
@@ -213,9 +212,9 @@ function glassRect(g, x, y, w, h, c0 = '#5d6f7a', c1 = '#2e3a42') {
 
 // Dunton: bronze-tinted glass between mullions, one bay x one floor
 const bronzeTex = () => tex(128, 128, (g, w, h) => {
-  g.fillStyle = "#171d29"; g.fillRect(0, 0, w, h);
-  glassRect(g, 2, 2, w - 4, h - 4, "#2c3c52", "#141b27");
-  g.fillStyle = "#0f141d"; g.fillRect(0, 0, 2, h); g.fillRect(w - 2, 0, 2, h); g.fillRect(0, h - 3, w, 3);
+  g.fillStyle = "#5d6b79"; g.fillRect(0, 0, w, h);
+  glassRect(g, 2, 2, w - 4, h - 4, "#8fa6b8", "#4a5a6a");
+  g.fillStyle = "#4b5663"; g.fillRect(0, 0, 2, h); g.fillRect(w - 2, 0, 2, h); g.fillRect(0, h - 3, w, 3);
 });
 // (old) concrete grid
 const duntonTex = () => tex(256, 256, (g, w, h) => {
@@ -262,8 +261,8 @@ const ventTex = () => tex(128, 128, (g, w, h) => {
 });
 // MacOdrum core: pale metal cladding with horizontal reveals + ribbon windows
 const libraryTex = () => tex(256, 256, (g, w, h) => {
-  g.fillStyle = '#c7cacd'; g.fillRect(0, 0, w, h);
-  for (let y = 0; y < h; y += h / 8) { g.fillStyle = 'rgba(70,75,80,0.35)'; g.fillRect(0, y, w, 2); }
+  g.fillStyle = '#c3c8ce'; g.fillRect(0, 0, w, h);
+  for (let y = 0; y < h; y += h / 8) { g.fillStyle = 'rgba(60,66,74,0.5)'; g.fillRect(0, y, w, 2); }
   g.fillStyle = 'rgba(70,75,80,0.18)'; g.fillRect(w * 0.5 - 1, 0, 2, h);
   speckle(g, w, h, 300, '60,65,70', 0.05);
   g.fillStyle = '#6a6f74'; g.fillRect(w * 0.06 - 3, h * 0.28 - 3, w * 0.78 + 6, h * 0.34 + 6);   // window frame
@@ -286,6 +285,13 @@ const signTex = () => tex(1024, 256, (g, w, h) => {
   g.fillText('UNIVERSITY', w * 0.54, h * 0.74);
 }, 4);
 
+const libSignTex = () => tex(256, 208, (g, w, h) => {
+  g.fillStyle = '#9c1b2a'; g.fillRect(0, 0, w, h);
+  g.fillStyle = '#f4f1ea'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.font = '600 52px Georgia, serif'; g.fillText('MacOdrum', w / 2, h * 0.22); g.fillText('Library', w / 2, h * 0.5);
+  g.font = '600 24px Georgia, serif'; g.fillText('CARLETON', w / 2, h * 0.8);
+}, 4);
+
 // ---------------------------------------------------------------- build
 export function build(ctx) {
   T = ctx.THREE;
@@ -298,12 +304,12 @@ export function build(ctx) {
   const std = (o) => new T.MeshStandardMaterial({ roughness: 0.9, metalness: 0, ...o });
   const M = {
     bronze: std({ map: bronzeTex(), roughness: 0.3, metalness: 0.3 }),
-    lobby: std({ map: lobbyTex(), roughness: 0.2, metalness: 0.3 }),
-    bronzeDk: std({ color: 0x222831 }),
-    ironBrick: std({ color: 0x5b3d2e }),
+    lobby: (() => { const t = lobbyTex(); return std({ map: t, emissive: 0xffd9a0, emissiveMap: t, emissiveIntensity: 0.45, roughness: 0.2, metalness: 0.3 }); })(),
+    bronzeDk: std({ color: 0x77828d }),
+    ironBrick: std({ color: 0x8b7d70 }),
     vent: std({ map: ventTex() }),
     dPod: std({ map: groundTex('#a39f96') }),
-    lib: std({ map: libraryTex() }),
+    lib: std({ map: libraryTex(), color: 0xe4ecf6 }),
     libGnd: std({ map: groundTex('#b4b0a6') }),
     glass: std({ map: curtainTex(), roughness: 0.25, metalness: 0.25 }),
     louvre: std({ map: louvreTex() }),
@@ -352,7 +358,7 @@ export function build(ctx) {
     }
     A(slabs.map(strip), M.bronzeDk);
     // four big iron-spot brick corner piers
-    const PS = 6.0;
+    const PS = 7.0;
     for (const [su, sv] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
       piers.push(obbBox(o, su * (o.hu - PS / 2 + 0.5), sv * (o.hv - PS / 2 + 0.5), -1, PS, PS, topH + crownH + 1));
     }
@@ -412,28 +418,32 @@ export function build(ctx) {
     }
     A(plant.map(strip), M.louvre);
 
-    // glass atrium on the quad face
-    const gh = 13.0;
-    const P = (s, o2) => [f.c[0] + e.dx * s + e.nx * o2, f.c[1] + e.dz * s + e.nz * o2];
-    const atr = [P(-W / 2, -0.3), P(W / 2, -0.3), P(W / 2, D), P(-W / 2, D)];
+    // glass atrium on the quad face (east half; the west half of the face is the real entrance, with A11's ramp)
+    const gh = 13.0, sA0 = 0, sA1 = W / 2, WA = sA1 - sA0, sAc = (sA0 + sA1) / 2;
+    const P = (s, o2) => P2(s, o2);
+    const atr = [P(sA0, -0.3), P(sA1, -0.3), P(sA1, D), P(sA0, D)];
     A([walls(atr, -1, gh, 3, 4.33)], M.glass);
     A([cap(atr, gh + 0.4)], M.roof, false);
+    const phi = Math.atan2(f.zd[1], f.zd[0]);
+    const fb = (s, o2, y0, al, ac, h) => frameBox(...P(s, o2), phi, y0, al, ac, h);
     const frame = [];
-    frame.push(frameBox(...P(0, D / 2 + 0.6), e.phi, gh, W + 2.4, D + 1.8, 0.4));      // overhanging roof slab
-    const nP = Math.round(W / 3);
-    for (let i = 0; i <= nP; i++) frame.push(frameBox(...P(-W / 2 + (W * i) / nP, D + 0.1), e.phi, -1, 0.5, 0.5, gh + 1));
-    for (const s of [-W / 2, W / 2]) frame.push(frameBox(...P(s, D / 2), e.phi, -1, 0.5, D, gh + 1));
-    frame.push(frameBox(...P(0, D + 0.1), e.phi, 4.1, W, 0.45, 0.35), frameBox(...P(0, D + 0.1), e.phi, 8.4, W, 0.45, 0.35));
-    // entrance canopy projecting over the landing; columns stand on the plaza
-    frame.push(frameBox(...P(0, D + 2.6), e.phi, 4.4, 9, 5, 0.3));
-    for (const s of [-4, 4]) frame.push(...column(...P(s, D + 4.9), plazaY - lb, 0.17, 4.4 + lb - plazaY));
+    frame.push(fb(sAc, D / 2 + 0.6, gh, WA + 2.4, D + 1.8, 0.4));      // overhanging roof slab
+    const nP = Math.max(2, Math.round(WA / 3));
+    for (let i = 0; i <= nP; i++) frame.push(fb(sA0 + (WA * i) / nP, D + 0.1, -1, 0.5, 0.5, gh + 1));
+    for (const s of [sA0, sA1]) frame.push(fb(s, D / 2, -1, 0.5, D, gh + 1));
+    frame.push(fb(sAc, D + 0.1, 4.1, WA, 0.45, 0.35), fb(sAc, D + 0.1, 8.4, WA, 0.45, 0.35));
+    // flat projecting canopy over the real entrance doors at ~4 m (cantilevered, with a deep fascia)
+    const sE0 = -12, sE1 = -3.2, o0e = 2.5;
+    frame.push(fb((sE0 + sE1) / 2, 2.9, 3.9, sE1 - sE0 + 0.6, 6.0, 0.28), fb((sE0 + sE1) / 2, 5.85, 3.75, sE1 - sE0 + 0.6, 0.12, 0.55));
     A(frame.map(strip), M.concrete);
+    // entrance doors in the main face
+    A([fb(-7.4, 0.12, 0, 5.6, 0.2, 2.7)], M.bronzeDk);
     colliders.addPolygon(atr, lb - 1, lb + gh);
     blocked.push(atr);
 
-    // entrance: landing + ~5 steps + ramp, concrete side walls (world-space geometry, y absolute)
-    const { o0, oS, n, riser, rLen, rise } = pl;
-    const phi = Math.atan2(f.zd[1], f.zd[0]);
+    // entrance (photo): landing at floor level, steps down to the plaza, concrete side walls + black rails.
+    // A11 builds the quad ramp (features.json macodrum-quad-ramp) arriving from the west end of the landing.
+    const { n, riser, rise } = pl, oSa = pl.oS, o0a = pl.o0, oSe = o0e + n * 0.3;
     const sbox = (s0, s1, oa, ob, y0, y1) => strip(frameBox(...P2((s0 + s1) / 2, (oa + ob) / 2), phi, y0, s1 - s0, ob - oa, y1 - y0));
     const prism = (s0, s1, prof) => {
       const g = new T.ExtrudeGeometry(new T.Shape(prof.map(([oo, y]) => new T.Vector2(oo, y))), { depth: s1 - s0, bevelEnabled: false });
@@ -441,23 +451,35 @@ export function build(ctx) {
       g.applyMatrix4(new T.Matrix4().makeBasis(new T.Vector3(f.n[0], 0, f.n[1]), new T.Vector3(0, 1, 0), new T.Vector3(f.zd[0], 0, f.zd[1])).setPosition(x0, 0, z0));
       return strip(g.toNonIndexed());
     };
-    const lowY = plazaY - 0.4, treads = [], walls_ = [];
-    treads.push(sbox(-10, 10, D - 0.3, o0, lowY, lb));                                          // landing slab
-    for (let k = 1; k <= n; k++) treads.push(sbox(-4.5, 4.5, o0 + (k - 1) * 0.3, o0 + k * 0.3, lowY, lb - k * riser));
-    treads.push(prism(6, 8, [[o0, lowY], [o0 + rLen, lowY], [o0 + rLen, plazaY + 0.02], [o0, lb]]));  // ramp wedge
+    const lowY = plazaY - 0.4, treads = [], wl = [], rails = [];
+    const yAt = (k) => lb - k * riser;                                  // tread k top
+    treads.push(sbox(sE0, sE1, -0.3, o0e, lowY, lb));                  // entrance landing
+    for (let k = 1; k <= n; k++) {
+      treads.push(sbox(-10, -4, o0e + (k - 1) * 0.3, o0e + k * 0.3, lowY, yAt(k)));
+      wl.push(sbox(-10, -4, o0e + k * 0.3 - 0.04, o0e + k * 0.3, yAt(k) - riser, yAt(k) - riser + 0.03)); // dark tread-edge shadow line
+    }
+    treads.push(sbox(0, sA1 + 0.3, -0.3, D + 2.5, lowY, lb));          // atrium terrace
+    for (let k = 1; k <= n; k++) treads.push(sbox(0, sA1 + 0.3, D + 2.5 + (k - 1) * 0.3, D + 2.5 + k * 0.3, lowY, yAt(k)));
     add(treads, M.concrete, true, 0);
-    for (const [a, c2] of [[-4.8, -4.5], [4.5, 4.8]]) walls_.push(prism(a, c2, [[o0, lowY], [oS + 0.3, lowY], [oS + 0.3, plazaY + 0.9], [o0, lb + 0.9]]));
-    for (const [a, c2] of [[5.8, 6], [8, 8.2]]) walls_.push(prism(a, c2, [[o0, lowY], [o0 + rLen, lowY], [o0 + rLen, plazaY + 0.6], [o0, lb + 0.9]]));
-    walls_.push(sbox(-10.3, -10, D - 0.3, o0, lowY, lb + 0.9), sbox(10, 10.3, D - 0.3, o0, lowY, lb + 0.9));
-    add(walls_, M.concreteDk, true, 0);
+    for (const [a, c2] of [[-10.3, -10], [-4, -3.7]]) wl.push(prism(a, c2, [[o0e, lowY], [oSe + 0.3, lowY], [oSe + 0.3, plazaY + 0.9], [o0e, lb + 0.9]]));
+    wl.push(sbox(sE0, sE0 + 0.3, -0.3, o0e, lowY, lb + 0.9), sbox(sE1 - 0.3, sE1, -0.3, o0e, lowY, lb + 0.9));
+    add(wl, M.concreteDk, true, 0);
+    // black rails (top rails + posts) on both step flights
+    for (const sr of [-10.15, -7.0, -3.85]) {
+      rails.push(prism(sr - 0.04, sr + 0.04, [[o0e - 0.2, lb + 1.05], [oSe + 0.5, plazaY + 1.05], [oSe + 0.5, plazaY + 1.12], [o0e - 0.2, lb + 1.12]]));
+      for (let k = 0; k <= n + 1; k += 2) { const oo = o0e + k * 0.3 - 0.1; rails.push(sbox(sr - 0.03, sr + 0.03, oo, oo + 0.06, Math.max(plazaY, lb - k * riser), Math.max(plazaY, lb - k * riser) + 1.12)); }
+    }
+    for (const sr of [-12, -11.9]) rails.length; // (west end is open to the ramp)
+    add(rails, M.metal, true, 0);
     // walkable surfaces
-    const oOf = (x, z) => f.dist(x, z) - 0;
-    floors.push({ kind: 'landing', ring: rect(-10, 10, D - 0.3, o0), heightAt: () => lb });
-    floors.push({ kind: 'stairs', ring: rect(-4.5, 4.5, o0, oS), heightAt: (x, z) => Math.min(lb, Math.max(plazaY, lb - riser * ((oOf(x, z) - o0) / 0.3 + 0.5))) });
-    floors.push({ kind: 'ramp', ring: rect(6, 8, o0, o0 + rLen), heightAt: (x, z) => lb - rise * Math.max(0, Math.min(1, (oOf(x, z) - o0) / rLen)) });
-    colliders.addPolygon(rect(-4.85, -4.5, o0, oS + 0.3), lowY, lb + 0.9);
-    colliders.addPolygon(rect(4.5, 4.85, o0, oS + 0.3), lowY, lb + 0.9);
-    blocked.push(rect(-11, 11, D - 0.5, oS + 1), rect(5.5, 8.5, o0, o0 + rLen));
+    const oOf = (x, z) => f.dist(x, z);
+    floors.push({ kind: 'landing', ring: rect(sE0, sE1, -0.3, o0e), heightAt: () => lb });
+    floors.push({ kind: 'stairs', ring: rect(-10, -4, o0e, oSe), heightAt: (x, z) => Math.min(lb, Math.max(plazaY, lb - riser * ((oOf(x, z) - o0e) / 0.3 + 0.5))) });
+    floors.push({ kind: 'terrace', ring: rect(0, sA1 + 0.3, D, D + 2.5), heightAt: () => lb });
+    floors.push({ kind: 'stairs', ring: rect(0, sA1 + 0.3, D + 2.5, oSa), heightAt: (x, z) => Math.min(lb, Math.max(plazaY, lb - riser * ((oOf(x, z) - D - 2.5) / 0.3 + 0.5))) });
+    colliders.addPolygon(rect(-10.3, -10, o0e, oSe + 0.3), lowY, lb + 0.9);
+    colliders.addPolygon(rect(-4, -3.7, o0e, oSe + 0.3), lowY, lb + 0.9);
+    blocked.push(rect(-12, -3, -0.5, oSe + 1), rect(-0.5, sA1 + 1, D, oSa + 1));
 
     // 2013 expansion also added glass on the west (far) side
     {
@@ -483,28 +505,42 @@ export function build(ctx) {
       blocked.push(wr);
     }
 
-    // plaza paving + mulch beds with limestone boulders either side of the entrance
-    pavedRing(rect(-12, 12, oS, oS + 18));
-    for (const sg of [-1, 1]) {
-      const bed = rect(sg * 12, sg * 18, o0, D + 11);
-      beds.push(cap(bed, plazaY + 0.06));
-      for (let i = 0; i < 6; i++) {
-        const [bx, bz] = P2(sg * (12.8 + rnd() * 4.4), o0 + 0.8 + rnd() * (D + 11 - o0 - 1.6));
+    // plaza paving + mulch beds with limestone boulders beside the entrance
+    pavedRing(rect(-12, 12, oSa, oSa + 18));
+    pavedRing(rect(-24, -3.4, oSe, oSa));
+    for (const [sa, sb, oa, ob] of [[12, 18, o0a, D + 11], [-22, -13, oSe + 1.5, D + 9]]) {
+      beds.push(cap(rect(sa, sb, oa, ob), plazaY + 0.06));
+      for (let i = 0; i < 7; i++) {
+        const [bx, bz] = P2(sa + 0.8 + rnd() * (sb - sa - 1.6), oa + 0.8 + rnd() * (ob - oa - 1.6));
         boulders.push([bx, bz, 0.35 + rnd() * 0.45, rnd() * 6]);
       }
+    }
+    // red 'MacOdrum Library' sign on a post beside the steps
+    {
+      const [sx, sz] = P2(-2.2, 4.6), sy = plazaY;
+      const post = [strip(frameBox(sx, sz, phi, sy, 0.12, 0.12, 2.3))];
+      add(post, M.metal);
+      const sm = new T.MeshStandardMaterial({ map: libSignTex(), roughness: 0.5 });
+      for (const side of [1, -1]) {
+        const p = new T.Mesh(new T.PlaneGeometry(1.1, 0.9), sm);
+        p.position.set(sx + f.n[0] * side * 0.07, sy + 1.7, sz + f.n[1] * side * 0.07);
+        p.rotation.y = side > 0 ? Math.atan2(f.n[0], f.n[1]) : Math.atan2(-f.n[0], -f.n[1]);
+        root.add(p);
+      }
+      colliders.addCircle(sx, sz, 0.2);
     }
     // 'Carleton University' marker on the plaza, to one side, facing the library front
     const ang = Math.atan2(e.dz, e.dx);
     const sp = P(W / 2 + 7, D + 14);
     carletonSign(sp[0], sp[1], ang, [e.nx, e.nz]);
-    planterSpots.push(P(-W / 2 - 1, D + 3), P(W / 2 + 1, D + 3), P(-W / 2 - 1, D + 11), P(W / 2 + 1, D + 11));
-    return { e, P, W, D, plazaY };
+    planterSpots.push(P(W / 2 + 1, D + 3), P(W / 2 + 1, D + 11));
+    return { e, P: (s, o2) => [f.c[0] + e.dx * s + e.nx * o2, f.c[1] + e.dz * s + e.nz * o2], W, D, plazaY };
   }
 
   // ---------------------------------------------------------------- paving + sign
   const planterSpots = [], beds = [], boulders = [];
   const paverM = (() => { const t = paverTex(); return std({ map: t, roughness: 1, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }); })();
-  const bedM = std({ color: 0x6c3a24, roughness: 1, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+  const bedM = std({ color: 0x9a4a2e, roughness: 1, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
   const pavers = [];
   function pavedRing(ring) {
     let y = 0;
@@ -634,7 +670,7 @@ export function build(ctx) {
     for (const [x, z] of pl) colliders.addCircle(x, z, 0.85);
 
     // limestone boulders in the mulch beds
-    const boulderGeo = part(new T.IcosahedronGeometry(1, 1).scale(1, 0.62, 0.85).translate(0, 0.35, 0), '#c2bba6');
+    const boulderGeo = part(new T.IcosahedronGeometry(1, 1).scale(1, 0.62, 0.85).translate(0, 0.35, 0), '#b4b3aa');
     inst(boulderGeo, vm, boulders, (d, [x, z, sc, ry]) => { d.position.set(x, hh(x, z) - 0.1, z); d.rotation.set(0, ry, 0); d.scale.set(sc * 1.4, sc * 1.4, sc * 1.4); });
     for (const [x, z, sc] of boulders) colliders.addCircle(x, z, sc * 1.1);
     if (beds.length) { const m = new T.Mesh(mergeGeometries(beds.map(strip)), bedM); m.receiveShadow = true; root.add(m); }

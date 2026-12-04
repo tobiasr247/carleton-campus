@@ -7,7 +7,7 @@ export const PALETTE = {
   brick: 0x8a4b3a, brickDark: 0x6f3a2d, brickLight: 0xa5604a,
   concrete: 0xb4b0a6, concreteDark: 0x8f8c84,
   glassWall: 0x9fb4b8, concreteBig: 0xa8a59d, metal: 0xa8a8a4,
-  glass: 0x5f8496, glassLight: 0xa6c6d4,
+  glass: 0x7d93a5, glassLight: 0xb8d0e0,
   roofCampus: 0x8a8984, roofHouse: 0x4a423c, roofHouseAlt: 0x5b4a3e,
   trim: 0xc9c4b8,
   siding: [0xc9b8a0, 0xb9a98f, 0xd1c4a8, 0xa89880, 0x9fa89a, 0xb8a090, 0xc2b09a, 0x93a0a6, 0xb5a58a, 0xa6927a, 0xcdbfae, 0x8f9a8c],
@@ -53,8 +53,10 @@ export function getStyle(b) {
   if (!type) type = dorm ? 'punched' : (wall === PALETTE.brick || (b.colour && isReddish(wall))) ? 'punched' : (h > 28 ? 'ribbon' : 'ribbon');
   const big = ['garage', 'service', 'roof', 'shed'].includes(b.kind) || /park|garage|athlet|tennis|field house|maintenance|service/i.test(b.name || '');
   const deck = /park|garage/i.test(b.name || '') || b.kind === 'garage';
-  if (big) { type = deck ? 'deck' : 'none'; if (!b.colour && !mat) wall = PALETTE.concreteBig; }
+  if (big) { type = deck ? 'deck' : 'piers'; if (!b.colour && !mat) wall = PALETTE.concreteBig; }
   if (b.windows && b.windows in TYPE_ID) type = b.windows; // overrides.json "windows": none|ribbon|punched|curtain|deck
+  const corridor = (b.minHeight || 0) >= 2.5 && h < 6 && h >= 2.5;
+  if (corridor) { type = 'glassband'; wall = 0xb9b5aa; }
   roof = parseCol(b.roofColour) ?? shade(PALETTE.roofCampus, 0.88 + hash(n + 11) * 0.24);
   const fH = type === 'deck' ? 3.2 : floorH;
   win = { type, floorH: fH, winW: dorm ? 1.3 : 1.6, spacing: dorm ? 3.8 : 4.2, sill: 0.9 };
@@ -63,7 +65,7 @@ export function getStyle(b) {
 function shade(hex, k) { return new THREE.Color(hex).multiplyScalar(k).getHex(); }
 function isReddish(hex) { const c = new THREE.Color(hex); return c.r > c.g * 1.3 && c.r > c.b * 1.3; }
 
-const TYPE_ID = { none: 0, ribbon: 1, punched: 2, curtain: 3, deck: 4 };
+const TYPE_ID = { none: 0, ribbon: 1, punched: 2, curtain: 3, deck: 4, glassband: 5, piers: 6 };
 export const winTypeId = (t) => TYPE_ID[t] ?? 0;
 
 /**
@@ -97,14 +99,17 @@ export function makeFacadeMaterial(style = {}, opts = {}) {
           float fl = floor(vUvM.y / fh); float fy = (vUvM.y - fl * fh) / fh;
           float cell = floor(vUvM.x / sp); float cu = (vUvM.x - cell * sp) / sp;
           float m = 0.0;
-          if (ty > 3.5) { m = step(0.16, fy) * step(fy, 0.64) * step(cu, 0.94); }
+          if (ty > 5.5) { m = 0.0; diffuseColor.rgb *= 1.0 - 0.15 * step(cu, 0.09) - 0.06 * step(0.9, fy); }
+          else if (ty > 4.5) { m = step(0.03, fy) * step(fy, 0.97); }
+          else if (ty > 3.5) { m = step(0.16, fy) * step(fy, 0.64) * step(cu, 0.94); }
           else if (ty > 2.5) { m = step(0.1, fy) * step(fy, 0.9) * step(0.06, cu) * step(cu, 0.97); }
           else if (ty > 1.5) { float hw = ww / sp * 0.5; m = step(abs(cu - 0.5), hw) * step(0.3, fy) * step(fy, 0.8); }
-          else if (ty > 0.5) { m = step(0.32, fy) * step(fy, 0.72) * step(cu, 0.93); }
+          else if (ty > 0.5) { m = step(0.24, fy) * step(fy, 0.76) * step(cu, 0.93); }
           if (fl < 0.5 && ty > 1.5 && ty < 2.5) m *= 0.0;  // ground floor of punched: solid brick base
           float r = h21(vec2(cell, fl));
-          vec3 g = mix(uGlass, uGlassLight, clamp(r * 0.25 + fy * 0.55 + vUvM.y * 0.004, 0.0, 1.0));
-          if (ty > 3.5) g = vec3(0.16, 0.16, 0.15) * (0.7 + 0.6 * fy);
+          vec3 g = mix(uGlass, uGlassLight, clamp(0.25 + r * 0.25 + fy * 0.5, 0.0, 1.0));
+          if (ty > 3.5 && ty < 4.5) g = vec3(0.16, 0.16, 0.15) * (0.7 + 0.6 * fy);
+          if (ty > 4.5 && ty < 5.5) g = mix(vec3(0.50, 0.66, 0.74), vec3(0.70, 0.82, 0.88), fy);
           diffuseColor.rgb = mix(diffuseColor.rgb, g, m);
           // subtle horizontal slab line between floors
           diffuseColor.rgb *= 1.0 - 0.10 * step(fy, 0.04) * (1.0 - m);

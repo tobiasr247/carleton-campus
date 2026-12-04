@@ -116,7 +116,11 @@
     "colour": "#9d978b",
     "roofColour": "#5a5d60",
     "windows": "ribbon",
-    "openGround": { "height": 4.5, "faces": "longest", "why": "open concrete-column colonnade under cantilevered upper floors; height is a one-storey photo estimate (ArchitectureBuilding_Carleton_2019.jpg, architecture-800x600-1.jpg)" }
+    "openGround": {
+      "height": 4.5,
+      "faces": "longest",
+      "why": "open concrete-column colonnade under cantilevered upper floors; height is a one-storey photo estimate (ArchitectureBuilding_Carleton_2019.jpg, architecture-800x600-1.jpg)"
+    }
   },
   "Human Computer Interaction Building": {
     "material": "glass",
@@ -132,7 +136,7 @@
   },
   "Loeb Building": {
     "material": "brick",
-    "colour": "#8e5644",
+    "colour": "#7a3f2e",
     "roofColour": "#5a5d60",
     "windows": "ribbon"
   },

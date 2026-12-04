@@ -46,7 +46,7 @@ function tile(o) {
 const matCache = new Map();
 function mat(o, rough = 0.85, metal = 0) {
   const key = JSON.stringify(o) + rough;
-  if (!matCache.has(key)) matCache.set(key, new THREE.MeshStandardMaterial({ map: tile(o), roughness: rough, metalness: metal }));
+  if (!matCache.has(key)) matCache.set(key, new THREE.MeshStandardMaterial({ map: tile(o), roughness: rough, metalness: metal, emissive: 0xffffff, emissiveMap: tile(o), emissiveIntensity: 0.14 }));
   return matCache.get(key);
 }
 const plain = (hex, rough = 0.9, metal = 0) => {
@@ -77,12 +77,12 @@ const F = {
   // Nicol ground floor: clear glazing, fins thinner
   finGf: { bay: 2.4, m: () => mat({ wall: '#a98f78', win: [0.06, 0.04, 0.94, 0.96], glass: '#d0dfe5', glass2: '#6f8f9d', frame: '#a98f78', mull: 2, transom: 0.2 }, 0.25, 0.1) },
   // Richcraft: blue-green curtain wall with fine light mullions; dark grey-purple brick wings; dark louvred top storey
-  rcGlass: { bay: 2.4, m: () => mat({ wall: '#4d6b7d', win: [0.02, 0.03, 0.98, 0.97], glass: '#7fb0c6', glass2: '#3f7390', mull: 4, frame: '#cfd8dc', band: '#8da4ae', bandH: 6 }, 0.22, 0.2) },
-  rcBrick: { bay: 5, m: () => mat({ wall: '#5f585b', brick: 1, mortar: 'rgba(0,0,0,0.22)', win: [0.1, 0.32, 0.9, 0.7], glass: '#9fb7c4', glass2: '#6f8a99', frame: '#dfe3e5', mull: 4 }, 0.85) },
-  darkLouver: { bay: 3, m: () => mat({ wall: '#3d4247', louver: 'rgba(255,255,255,0.12)', win: [0.45, 0.4, 0.55, 0.45], glass: '#3d4247', frame: null }, 0.7, 0.2) },
+  rcGlass: { bay: 2.4, m: () => mat({ wall: '#8fb0c8', win: [0.02, 0.03, 0.98, 0.97], glass: '#a4c4da', glass2: '#7fa3be', mull: 4, frame: '#ffffff', band: '#b9c6cf', bandH: 6 }, 0.22, 0.2) },
+  rcBrick: { bay: 5, m: () => mat({ wall: '#5d5864', brick: 1, mortar: 'rgba(0,0,0,0.12)', win: [0.1, 0.32, 0.9, 0.7], glass: '#a4c4da', glass2: '#7fa3be', frame: '#dfe3e5', mull: 4 }, 0.85) },
+  darkLouver: { bay: 3, m: () => mat({ wall: '#625d69', louver: 'rgba(255,255,255,0.1)', win: [0.45, 0.4, 0.55, 0.45], glass: '#625d69', frame: null }, 0.7, 0.2) },
   // Canal: pale grey-blue glass/metal base, purple-brown brick ribbon windows above, grey metal-panel top
   glassLight: { bay: 1.8, m: () => mat({ wall: '#9aa6ae', win: [0.03, 0.1, 0.97, 0.9], glass: '#bcd6dc', glass2: '#8fb3bf', mull: 2, frame: '#8a949b', band: '#8a949b' }, 0.25, 0.2) },
-  canalBrick: { bay: 4.2, m: () => mat({ wall: '#6d4a4d', brick: 1, mortar: 'rgba(0,0,0,0.2)', win: [0.08, 0.3, 0.92, 0.72], glass: '#a9c0cc', glass2: '#7d9aa8', frame: '#d4d8da', mull: 3 }, 0.85) },
+  canalBrick: { bay: 4.2, m: () => mat({ wall: '#6f6a78', brick: 1, mortar: 'rgba(0,0,0,0.14)', win: [0.08, 0.3, 0.92, 0.72], glass: '#b4cad8', glass2: '#86a4b8', frame: '#e8ecee', mull: 3 }, 0.85) },
   metalTop: { bay: 3, m: () => mat({ wall: '#aeb4b8', louver: 'rgba(60,70,80,0.35)', win: [0.45, 0.4, 0.55, 0.45], glass: '#aeb4b8', frame: null }, 0.45, 0.3) },
   // Minto CASE: dark tinted glass grid + dark brown-grey brick with narrow ribbon windows
   darkGlass: { bay: 1.8, m: () => mat({ wall: '#2f353b', win: [0.03, 0.04, 0.97, 0.96], glass: '#5f6d78', glass2: '#38434c', mull: 1, frame: '#1f2327', band: '#1f2327', bandH: 4 }, 0.2, 0.3) },
@@ -266,7 +266,7 @@ const SPECS = {
   canal: { // photos: canal-building-800x600-1, Canal-Carleton-may: grey-blue glass base, purple-brown brick ribbon windows, grey metal-panel top
     levels: 7,
     lowFloors: 2,
-    facade: () => ({ up: 'canalBrick', gf: 'glassLight', top: 'metalTop' }),
+    facade: (e) => e.i === 3 ? { up: 'glassLight', gf: 'glassLight', top: 'metalTop' } : { up: 'canalBrick', gf: 'glassLight', top: 'metalTop' }, // edge 3 = mullioned glass bay at the corner
     entrances: [[3, 0.7]],
     mech: [[0, 0, 10, 3.5, 8]],
   },
@@ -304,7 +304,7 @@ export function build(ctx) {
   }
   const fixed = {
     roof: plain(0x5a5d60, 0.95), trim: plain(0xc9c6bf, 0.9), mech: plain(0x8d9094, 0.8, 0.2),
-    mechTop: plain(0x5a5d60, 0.9), skylight: plain(0x9fc3cf, 0.2, 0.3), door: plain(0xa9cad6, 0.15, 0.2), doorFrame: plain(0x4a5560, 0.5, 0.3), canopy: plain(0x4a5560, 0.5, 0.3), slab: plain(0x7d7a76, 0.8, 0.1), plinth: plain(0x9d9a93, 0.95), step: plain(0xb8b4aa, 0.95),
+    mechTop: plain(0x5a5d60, 0.9), skylight: plain(0x9fc3cf, 0.2, 0.3), door: plain(0xa9cad6, 0.15, 0.2), doorFrame: plain(0x4a5560, 0.5, 0.3), canopy: plain(0x4a5560, 0.5, 0.3), slab: plain(0xc8c8c6, 0.8, 0.05), plinth: plain(0x9d9a93, 0.95), step: plain(0xb8b4aa, 0.95),
   };
   const group = new THREE.Group(); group.name = 'landmarks-east';
   for (const [key, geos] of bucket) {

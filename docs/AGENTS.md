@@ -1,0 +1,45 @@
+# Agent scorecard (orchestrator: Opus; workers: Sonnet)
+
+Evaluated after round 3 waves 1-3 against: the A9 photo review (docs/FEEDBACK.md Round 3), the orchestrator's
+own real-browser checks (fps/draw calls/triangles, console errors), whether claims in reports held up, and
+whether briefs/budgets were followed. Each agent's "Next brief must include" is appended to its next task.
+
+| Agent | Area | Grade | What went well | What went wrong | Next brief must include |
+|---|---|---|---|---|---|
+| A1 | player | A- | Clean terrain/floor/absolute-y contract, unit-tested logic with a node script, honest about untested play | Teleport onto hills never click-tested | One real-browser check of each feature (walk/teleport), not only node tests |
+| A2 | buildings | B | Terrain seating, plinths, colonnade, walkway made passable | Walkway still unrecognisable to reviewer; generic glass near-black; brick too large; took 4 shots when cap was 3 | Verify the specific thing the brief names from the angle a player sees it; respect shot cap |
+| A3 | ground | B- | Big conversion done (terrain mesh, water levels, draped decals), hit triangle target when asked | First pass blew perf (507k for ground alone), dark-olive fills and cold paths survived its own screenshots, stalled waiting on a hung screenshot | Check perf numbers itself before reporting; compare colours against a reference photo, not just "no artifacts"; never wait on a screenshot > 2 min |
+| A4 | trees | B | Fast, measured trees-in-water with a browser check | Tree shape/palette issues it didn't notice; stalled on a hung screenshot; skipped PROGRESS line | Compare against a photo (Carleton_Quad_2020) before reporting; do the admin steps |
+| A6 | Dunton/library | B | Library entrance grading + floors, honest open issues | Photo pass made Dunton glass near-black (reviewer disagrees), library entrance canopy/sign still missing; stalled | Use 2+ photos before setting a colour; finish the named photo features |
+| A7 | east landmarks | A- | Strong photo pass, per-building specs, entrance logic, fixed Richcraft/Canal fast, flagged what wasn't its file | 3 of ~14 screenshots wasted on bad camera angles | Compute camera from footprint centroid + outward normal (don't guess) |
+| A8 | UI | A | Small, correct, honest about untested teleport | — | — |
+| A9 | visual QA | A | Specific, ranked, actionable findings with hex values and coordinates | Two walkway shots missed the target | Same camera rule as A7 |
+| A10 | accuracy/data | A- | Thorough photo audit (75 photos), confidence levels on every feature, refused to guess heights | Most feature positions low-confidence | Keep confidence field; prefer fewer, surer features |
+| A11 | structures | A- | Largest feature set, data-driven, cut triangles 158k→48k, documented contract for A3 | Underpass not legible + floating slabs over residence quad slipped through its own checks; never got a stair screenshot | Verify every new kind with one screenshot at eye level; scan for geometry > terrain+8 m |
+| A12 | props | A | Hit budgets twice, measured triangle counts in-browser | Lamps only checked from afar | Close-up check of the hero prop |
+
+## Orchestrator lessons (Opus)
+- **Root cause of the stalls was mine:** 10 agents ran headless Chrome at once with no timeout → 33 hung
+  renderers, 3 agents stalled 10+ min. Fixed: tools/shot.sh now serialises shots with a lock and kills Chrome
+  after 120 s. Rule: ≤ 2 screenshots per agent per wave from now on.
+- Set perf budgets per module up front (not just a scene total) — A3/A12/A11 each overshot until measured.
+- Ask reviewers (A9) for camera positions computed from data; the reviewer + owner loop is what catches issues.
+
+## Wave 3 evaluation (orchestrator, after real-browser integration check)
+Integration: 83 draw calls, ~697k triangles, 60 fps, 0 console errors; walkway reads with a walk-through gap; body visible
+when looking down; player stands at exactly ground + 1.7 m on the library hill.
+
+| Agent | Wave 3 grade | Followed last brief? | Notes / next brief must include |
+|---|---|---|---|
+| A1 | A | Yes — real-browser teleport check with numbers | Legs never seen on screen (torso hides them at -75°). Next: check every visible part in a screenshot |
+| A2 | B+ (up from B) | Yes — walkway shot from the path, 1 shot | Brick only partial; changes beyond the walkway untested, no perf check. Next: one perf read after geometry changes |
+| A4 | B- (down from B) | **No** — brief said compare with Carleton_Quad_2020; it didn't, and its last shot was inside a building | Next: check the camera is outside footprints (main.js now shows a red banner); do the photo comparison before reporting |
+| A6 | A- (up from B) | Yes — 2 photos before colours, camera from centroid + normal | Finished canopy/sign/steps. Asked the orchestrator to verify the cladding colour: correct escalation |
+| A9 | A- (down from A) | — | The "floating slabs over the residence quad" finding was a camera inside Teraanga Commons (back-face-culled walls show only parapets). Next: confirm the camera is outside buildings before reporting floating geometry |
+| A11 | A | — | Its scan correctly showed the slabs weren't from structures.js |
+
+### Orchestrator lessons (wave 3)
+- A false bug report cost an investigation: the reviewer and A4 both put cameras inside a footprint. Fix in tooling, not
+  in briefs alone: main.js now warns (console + red banner) when a `?cam=` position is inside a building.
+- Agents that were given one concrete, checkable instruction (A1, A6) followed it; A4's photo-comparison item was
+  ignored twice. Next time make it a required deliverable (a named screenshot pair), not advice.

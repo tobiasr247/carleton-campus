@@ -102,7 +102,7 @@ export function build(ctx) {
   const tmpC = new THREE.Color();
   function hash(n) { const s = Math.sin(n * 12.9898) * 43758.5453; return s - Math.floor(s); }
   function nrm(x, z) {
-    const e = 2, hx = (H(x + e, z) - H(x - e, z)) / (2 * e), hz = (H(x, z + e) - H(x, z - e)) / (2 * e);
+    const e = 4, hx = (H(x + e, z) - H(x - e, z)) / (2 * e), hz = (H(x, z + e) - H(x, z - e)) / (2 * e);
     const l = Math.hypot(hx, 1, hz); return [-hx / l, 1 / l, -hz / l];
   }
   function vtx(b, x, z, off, c) {
@@ -222,24 +222,27 @@ float vn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
   return mix(mix(h21(i),h21(i+vec2(1,0)),f.x), mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x), f.y); }`)
       .replace('#include <color_fragment>', `#include <color_fragment>
 { vec2 q = vWp.xz;
-  float lo = vn(q*0.012)*0.5 + vn(q*0.045)*0.3 + vn(q*0.16)*0.35;
+  float lo = vn(q*0.012)*0.4 + vn(q*0.045)*0.25 + vn(q*0.16)*0.2 + 0.2;
   float sp = vn(q*2.3)*0.6 + vn(q*7.0)*0.4;
   float stripe = smoothstep(0.35,0.65, sin(q.x*0.9 + q.y*0.35 + lo*6.0)*0.5+0.5);
   vec3 warm = vec3(1.12,1.0,0.78), cool = vec3(0.82,0.95,0.85);
   vec3 tint = mix(cool, warm, smoothstep(0.25,0.75,lo));
   float g = diffuseColor.g - diffuseColor.b;
   float isGrass = smoothstep(0.02, 0.08, g);
-  float v = (0.74 + 0.6*lo) * (0.9 + 0.2*sp) * (0.985 + 0.03*stripe);
-  diffuseColor.rgb *= mix(vec3(1.0), tint * v, isGrass);
+  float v = (0.8 + 0.35*lo) * (0.92 + 0.16*sp) * (0.985 + 0.03*stripe);
+  vec3 gcol = diffuseColor.rgb * tint * v;
+  vec2 lc = floor(q*2.2); float lr = h21(lc*1.7+3.1);
+  if (lr < 0.025) { vec2 lf = fract(q*2.2) - 0.5; if (dot(lf,lf) < 0.05) gcol = mix(vec3(0.75,0.38,0.08), vec3(0.78,0.62,0.12), h21(lc+9.0)) * (0.8+0.4*h21(lc+4.0)); }
+  diffuseColor.rgb = mix(diffuseColor.rgb, gcol, isGrass);
 }`);
   };
   mat('ground', 0); mat('area', 1);
   mats.ground.onBeforeCompile = noiseHook; mats.area.onBeforeCompile = noiseHook;
-  mat('road', 3); mat('path', 4); mat('mark', 5); mat('rail', 6);
+  mat('road', 3, { emissive: '#222222' }); mat('path', 4, { emissive: '#242322' }); mat('mark', 5, { emissive: '#222222' }); mat('rail', 6, { emissive: '#222222' });
 
   const C = s => new THREE.Color(s);
-  const BASE = C('#8a9a4e'), GRASS = C('#8fa052'), WOOD = C('#66723a'), ASPH = C('#3d3f42'), ASPH2 = C('#4a4c4f');
-  const CONC = C('#bdbab2'), CYCLE = C('#a9a398');
+  const BASE = C('#6f8f3e'), GRASS = C('#76963f'), WOOD = C('#566b32'), ASPH = C('#68696b'), ASPH2 = C('#7e7f7e');
+  const CONC = C('#cdb9a2'), CYCLE = C('#a9a398');
 
   // ---------- terrain mesh ----------
   // node colours: base lawn, grass/wood polygons painted per node (crisp polygons would need 4 m tessellation anyway)
@@ -248,7 +251,7 @@ float vn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
   const kindY = { grass: 0.07, wood: 0.07, parking: 0.09, pitch: 0.08, pool: 0.09, wetland: 0.07, construction: 0.08, railway: 0.08 };
   const kindCol = {
     grass: GRASS, wood: WOOD, parking: ASPH2, pitch: C('#5e9a3c'), pool: C('#4aa6c8'),
-    wetland: C('#5f7a45'), construction: C('#9a7a52'), railway: C('#8d8982'),
+    wetland: C('#5f7a45'), construction: C('#6f9444'), railway: C('#8a857a'),
   };
   {
     const paint = kind => data.areas.forEach((a, i) => {
@@ -351,7 +354,7 @@ float vn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
   function parkingLines(a) {
     const [x0, z0, x1, z1] = bbox(a.outer);
     if ((x1 - x0) * (z1 - z0) > 40000 || (x1 - x0) < 8 || (z1 - z0) < 8) return;
-    const L = C('#6b6d70');
+    const L = C('#f0f0ea');
     const inside = (px, pz) => { let c = false, r = a.outer; for (let i = 0, j = r.length - 1; i < r.length; j = i++) { const [xi, zi] = r[i], [xj, zj] = r[j]; if ((zi > pz) !== (zj > pz) && px < (xj - xi) * (pz - zi) / (zj - zi) + xi) c = !c; } return c; };
     const along = (x1 - x0) > (z1 - z0);
     for (let t = (along ? x0 : z0) + 2.7; t < (along ? x1 : z1); t += 2.7) {
@@ -386,7 +389,7 @@ float vn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
   });
 
   // ---------- rail (bridge/tunnel segments are A11's) ----------
-  const BALLAST = C('#8a857d'), STEEL = C('#4a4a4e'), TIE = C('#5a4a3a');
+  const BALLAST = C('#a39b8a'), STEEL = C('#4a4a4e'), TIE = C('#5a4a3a');
   for (const r of data.rail) {
     if (r.tunnel || r.bridge) continue;
     ribbon('area', r.pts, 4.2, 0.1, BALLAST);

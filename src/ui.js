@@ -190,7 +190,7 @@ export function build(ctx) {
   let acc = 0;
   ctx.onUpdate((dt) => {
     const p = pose(); drawMini(p); drawCompass(p.yaw);
-    nEl.style.transform = `translate(${Math.sin(p.yaw) * 103}px,${-Math.cos(p.yaw) * 103}px)`;
+    nEl.style.transform = `translate(${Math.sin(p.yaw) * 88}px,${-Math.cos(p.yaw) * 88}px)`;
     acc += dt; if (acc > 0.25) {
       acc = 0; const n = nearest(p);
       const pp = ctx.player && ctx.player.position, T2 = ctx.terrain, el = pp && T2 ? Math.round(pp.y - 1.7 + T2.datum) : null;

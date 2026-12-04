@@ -87,18 +87,17 @@ export function build(ctx) {
     const g = new THREE.CylinderGeometry(rt, rb, h, seg, 1, true); g.translate(0, y + h / 2, 0); return paint(g, col);
   }
   const kinds = {
-    lamp: () => merge([ // 4-sided pole (8) + band (8) + lantern tube (8) + roof cone (4) = 28 tris
-      tube(0.08, 0.11, 3.7, 0, BLACK),
-      tube(0.115, 0.115, 0.5, 0.55, 0xd6a82a),
-      tube(0.2, 0.2, 0.3, 3.7, 0xf4eac2),
-      tube(0.02, 0.28, 0.2, 4.0, BLACK),
+    lamp: () => merge([ // slim 4-sided pole (8) + yellow band at 2 m (8) + 6-sided black lantern (12) = 28 tris
+      tube(0.05, 0.05, 3.6, 0, BLACK),
+      tube(0.068, 0.068, 0.3, 1.85, 0xd6a82a),
+      tube(0.17, 0.15, 0.4, 3.6, BLACK, 6),
     ]),
     bench: () => merge([ // 36
       box(1.7, 0.06, 0.45, 0, 0.44, 0, WOOD),
       box(1.7, 0.4, 0.06, 0, 0.62, -0.22, WOOD),
       box(1.5, 0.44, 0.08, 0, 0, 0, DARK),
     ]),
-    bin: () => merge([cyl(0.27, 0.24, 0.9, 0, 0, 0, GREEN, 4)]), // 16
+    bin: () => merge([cyl(0.25, 0.22, 0.9, 0, 0, 0, 0x16171a, 4), tube(0.27, 0.27, 0.12, 0.4, 0x4a4d52, 4)]), // black can, slat bands
     bike: () => merge([ // 24
       box(0.05, 0.8, 0.05, 0, 0, 0, STEEL),
       box(1.7, 0.05, 0.05, 0, 0.8, 0, STEEL),
@@ -135,7 +134,7 @@ export function build(ctx) {
     const mesh = new THREE.InstancedMesh(geo, mat, items.length);
     items.forEach(([x, z], i) => {
       const yaw = opts.yaw ? opts.yaw(x, z) : Math.random() * Math.PI * 2;
-      dummy.position.set(x, H(x, z) - (opts.sink || 0), z);
+      dummy.position.set(x, H(x, z) + 0.04, z);
       dummy.rotation.set(0, yaw, 0);
       dummy.updateMatrix();
       mesh.setMatrixAt(i, dummy.matrix);
@@ -146,7 +145,7 @@ export function build(ctx) {
     root.add(mesh);
   }
 
-  place('lamp', pts.lamp || [], { skipA6: true, r: 0.3, sink: 0.05 });
+  place('lamp', pts.lamp || [], { skipA6: true, r: 0.3 });
   place('bench', pts.bench || [], { skipA6: true, yaw: faceNearestPath });
   place('bin', pts.bin || [], { r: 0.3 });
   place('bike', pts.bike || []);

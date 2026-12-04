@@ -50,23 +50,43 @@ export function build(ctx) {
   for (const b of data.buildings) {
     const base = terrain ? terrain.minUnder(b.outer) : 0;
     const slope = terrain ? terrain.maxUnder(b.outer) - base : 0;
-    colliders.addPolygon(b.outer, base + (b.minHeight || 0), base + b.height);
+    const og = b.openGround && b.openGround.height > 0 ? b.openGround : null;
+    if (!og) colliders.addPolygon(b.outer, base + (b.minHeight || 0), base + b.height);
     if (b.style && claimed.has(b.style)) continue;
-    const st = getStyle(b);
+    const st = getStyle(b), st0 = st;
     const elevated = (b.minHeight || 0) > 0.5;
     const y0 = base + (b.minHeight || 0), y1 = base + b.height;
     if (y1 - y0 < 0.5) continue;
     const ySink = elevated ? y0 : base - 1; // walls reach 1 m below base so slopes show no gaps
+    const corridor = elevated && st0.windows.type === 'glassband';
     const plinthOn = !elevated && slope > 1.5 && !st.house;
     const plinthC = [0.43, 0.42, 0.40];
+    const rec = new Set(); const RS = 3;
+    let outerPre = null;
     const acc = st.house ? wallsH : wallsC;
     col.setHex(st.wall); const rgb = [col.r, col.g, col.b];
     col.setHex(st.trim); const trgb = [col.r, col.g, col.b];
-    const w = st.windows; const win = [w.floorH, winTypeId(w.type), w.winW || 1.5, w.spacing || 4];
+    const w = st.windows; const win = [corridor ? y1 - y0 - 0.65 : w.floorH, winTypeId(w.type), w.winW || 1.5, w.spacing || 4];
     let outer = clean(b.outer);
     if (outer.length < 3) continue;
     if (signedArea(outer) < 0) outer.reverse();
     const holes = (b.holes || []).map(clean).filter((r) => r.length >= 3).map((r) => (signedArea(r) > 0 ? r.slice().reverse() : r));
+    if (og) {
+      const L = outer.map((p, i) => { const q = outer[(i + 1) % outer.length]; return Math.hypot(q[0] - p[0], q[1] - p[1]); });
+      const f = og.faces;
+      if (Array.isArray(f)) f.forEach((i) => rec.add(i));
+      else if (f === 'all') L.forEach((_, i) => rec.add(i));
+      else { const mx = Math.max(...L); L.forEach((l, i) => { if (l >= mx * 0.85) rec.add(i); }); }
+      const lines = outer.map((A, i) => { const B = outer[(i + 1) % outer.length], l = L[i] || 1, dx = (B[0] - A[0]) / l, dz = (B[1] - A[1]) / l, o = rec.has(i) ? RS : 0; return { x: A[0] + dz * o, z: A[1] - dx * o, dx, dz }; });
+      const inset = outer.map((A, i) => {
+        const a = lines[(i - 1 + outer.length) % outer.length], c = lines[i], den = a.dx * c.dz - a.dz * c.dx;
+        if (Math.abs(den) < 1e-4) return [c.x, c.z];
+        const t = ((c.x - a.x) * c.dz - (c.z - a.z) * c.dx) / den;
+        return [a.x + a.dx * t, a.z + a.dz * t];
+      });
+      colliders.addPolygon(inset, base, base + og.height);
+      colliders.addPolygon(outer, base + og.height, y1);
+    }
     for (const ring of [outer, ...holes]) {
       let u = 0;
       for (let i = 0; i < ring.length; i++) {
@@ -74,20 +94,62 @@ export function build(ctx) {
         const dx = B[0] - A[0], dz = B[1] - A[1], len = Math.hypot(dx, dz);
         if (len < 0.05) continue;
         const nx = -dz / len, nz = dx / len;
-        if (plinthOn) {
+        if (og && ring === outer && rec.has(i)) {
+          const yt = base + og.height, A2 = [A[0] - nx * RS, A[1] - nz * RS], B2 = [B[0] - nx * RS, B[1] - nz * RS];
+          quad(acc, A2, B2, ySink, yt, u, u + len, nx, nz, rgb, win, base);
+          quad(acc, A, A2, ySink, yt, 0, RS, dx / len, dz / len, rgb, win, base);
+          quad(acc, B2, B, ySink, yt, 0, RS, -dx / len, -dz / len, rgb, win, base);
+          quad(acc, A, B, yt, y1, u, u + len, nx, nz, rgb, win, base);
+          const sc = [0.2, 0.2, 0.2];
+          for (const q of [A, B, B2, A, B2, A2]) { trim.p.push(q[0], yt, q[1]); trim.n.push(0, -1, 0); trim.uv.push(0, 0); trim.c.push(sc[0], sc[1], sc[2]); }
+          const nc = Math.max(1, Math.round(len / 6)), cc = [0.55, 0.54, 0.52];
+          for (let k = 0; k < nc; k++) {
+            const t = (k + 0.5) / nc, cx = A[0] + dx * t - nx * 0.3, cz = A[1] + dz * t - nz * 0.3, h = 0.3, ex = dx / len, ez = dz / len;
+            const P = [[cx - ex * h - nx * h, cz - ez * h - nz * h], [cx + ex * h - nx * h, cz + ez * h - nz * h], [cx + ex * h + nx * h, cz + ez * h + nz * h], [cx - ex * h + nx * h, cz - ez * h + nz * h]];
+            P.reverse(); for (let m = 0; m < 4; m++) { const a = P[m], c = P[(m + 1) % 4], mx = (a[0] + c[0]) / 2 - cx, mz = (a[1] + c[1]) / 2 - cz, l = Math.hypot(mx, mz); quad(trim, a, c, ySink, yt, 0, 0.6, mx / l, mz / l, cc); }
+            colliders.addCircle(cx, cz, 0.42, base, yt);
+          }
+        } else if (corridor) {
+          const dc = [0.725, 0.71, 0.667];
+          quad(trim, A, B, y0, y0 + 0.35, 0, len, nx, nz, dc);   // concrete deck edge
+          quad(acc, A, B, y0 + 0.35, y1 - 0.3, u, u + len, nx, nz, rgb, win, y0 + 0.35); // glazed side
+          quad(trim, A, B, y1 - 0.3, y1, 0, len, nx, nz, dc);
+        } else if (plinthOn) {
           const gm = Math.max(terrain.heightAt((A[0] + B[0]) / 2, (A[1] + B[1]) / 2), terrain.heightAt(A[0], A[1]), terrain.heightAt(B[0], B[1]));
           const top = Math.min(y1 - 1, base + Math.min(3, Math.max(0.9, gm - base + 0.5)));
           quad(trim, A, B, ySink, top, 0, len, nx, nz, plinthC);
           quad(acc, A, B, top, y1, u, u + len, nx, nz, rgb, win, base);
         } else quad(acc, A, B, ySink, y1, u, u + len, nx, nz, rgb, win, base);
         if (st.parapet) {
-          const o = 0.18, A2 = [A[0] + nx * o, A[1] + nz * o], B2 = [B[0] + nx * o, B[1] + nz * o];
-          quad(trim, A2, B2, y1 - 0.35, y1 + 0.7, 0, len, nx, nz, trgb);
-          // inner face so the parapet reads from the roof side
-          quad(trim, B2, A2, y1 - 0.35, y1 + 0.7, 0, len, -nx, -nz, trgb);
+          const o = 0.2, oi = -0.15, yt = y1 + 0.7;
+          const A2 = [A[0] + nx * o, A[1] + nz * o], B2 = [B[0] + nx * o, B[1] + nz * o];
+          const A3 = [A[0] + nx * oi, A[1] + nz * oi], B3 = [B[0] + nx * oi, B[1] + nz * oi];
+          quad(trim, A2, B2, y1 + 0.05, yt, 0, len, nx, nz, trgb);
+          quad(trim, B3, A3, y1 + 0.05, yt, 0, len, -nx, -nz, trgb);
+          for (const q of [A2, B2, B3, A2, B3, A3]) { trim.p.push(q[0], yt, q[1]); trim.n.push(0, 1, 0); trim.uv.push(0, 0); trim.c.push(trgb[0], trgb[1], trgb[2]); }
         }
         u += len;
       }
+    }
+    if (corridor) { // two slim columns under the deck along the principal axis
+      let cx = 0, cz = 0; outer.forEach((p) => { cx += p[0]; cz += p[1]; }); cx /= outer.length; cz /= outer.length;
+      let sxx = 0, szz = 0, sxz = 0; outer.forEach((p) => { const a = p[0] - cx, c = p[1] - cz; sxx += a * a; szz += c * c; sxz += a * c; });
+      const ang = 0.5 * Math.atan2(2 * sxz, sxx - szz), ax = Math.cos(ang), az = Math.sin(ang);
+      let ext = 0; outer.forEach((p) => { ext = Math.max(ext, Math.abs((p[0] - cx) * ax + (p[1] - cz) * az)); });
+      for (const sgn of [-1, 1]) {
+        const px = cx + ax * ext * 0.45 * sgn, pz = cz + az * ext * 0.45 * sgn, gb = terrain.heightAt(px, pz) - 1, h = 0.28;
+        const P = [[px + h, pz + h], [px + h, pz - h], [px - h, pz - h], [px - h, pz + h]];
+        for (let m = 0; m < 4; m++) { const a = P[m], c = P[(m + 1) % 4], mx = (a[0] + c[0]) / 2 - px, mz = (a[1] + c[1]) / 2 - pz, l = Math.hypot(mx, mz); quad(trim, a, c, gb, y0, 0, 0.56, mx / l, mz / l, [0.725, 0.71, 0.667]); }
+        colliders.addCircle(px, pz, 0.35, gb, y0);
+      }
+    }
+    if (/ice house/i.test(b.name || '')) { // red entrance on the longest wall
+      let bi = 0, bl = 0; outer.forEach((p, i) => { const q = outer[(i + 1) % outer.length], l = Math.hypot(q[0] - p[0], q[1] - p[1]); if (l > bl) { bl = l; bi = i; } });
+      const A = outer[bi], B = outer[(bi + 1) % outer.length], dx = B[0] - A[0], dz = B[1] - A[1], nx = -dz / bl, nz = dx / bl, ex = dx / bl, ez = dz / bl;
+      const mx = (A[0] + B[0]) / 2, mz = (A[1] + B[1]) / 2, gy = terrain.heightAt(mx, mz);
+      const pt = (t, o) => [mx + ex * t + nx * o, mz + ez * t + nz * o];
+      quad(trim, pt(-4, 0.06), pt(4, 0.06), gy, gy + 4.2, 0, 8, nx, nz, [0.72, 0.12, 0.14]);
+      quad(trim, pt(-1.6, 0.1), pt(1.6, 0.1), gy, gy + 2.6, 0, 3.2, nx, nz, [0.12, 0.16, 0.2]);
     }
     // rooftop mechanical boxes on big campus roofs
     if (st.parapet && !st.house) {

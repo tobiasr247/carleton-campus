@@ -185,9 +185,59 @@ export function defaultSpawn(data, world, gfn = () => 0) {
   return { x: f.x, z: f.z, yaw: 0 };
 }
 
+// First-person body: one merged, vertex-coloured mesh (1 draw call, ~120 verts), no head, shadow caster only
+// visible from above. Parts are re-posed into world space each frame. Not raycastable, never a collider.
+function createAvatar(THREE, scene) {
+  const RED = 0xc8102e, JEANS = 0x2b3445, SHOE = 0xf2f2f2, SOLE = 0x9a9a9a, SKIN = 0xd9a77f;
+  // [w,h,d, cx,cy,cz (relative to pivot), color, pivot key]
+  const HIP = [0, 0.9, 0], LEGL = [-0.1, 0.9, 0], LEGR = [0.1, 0.9, 0], ARML = [-0.25, 1.42, 0.04], ARMR = [0.25, 1.42, 0.04];
+  const defs = [
+    [0.38, 0.22, 0.22, 0, 0, 0.09, JEANS, HIP, 0],
+    [0.38, 0.52, 0.24, 0, 0.37, 0.09, RED, HIP, 0],
+    [0.15, 0.5, 0.17, 0, -0.25, 0, JEANS, LEGL, 1], [0.15, 0.34, 0.16, 0, -0.67, 0, JEANS, LEGL, 1], [0.17, 0.1, 0.30, 0, -0.84, -0.06, SHOE, LEGL, 1],
+    [0.15, 0.5, 0.17, 0, -0.25, 0, JEANS, LEGR, 2], [0.15, 0.34, 0.16, 0, -0.67, 0, JEANS, LEGR, 2], [0.17, 0.1, 0.30, 0, -0.84, -0.06, SHOE, LEGR, 2],
+    [0.11, 0.52, 0.12, 0, -0.26, 0, RED, ARML, 3], [0.09, 0.09, 0.09, 0, -0.57, 0, SKIN, ARML, 3],
+    [0.11, 0.52, 0.12, 0, -0.26, 0, RED, ARMR, 4], [0.09, 0.09, 0.09, 0, -0.57, 0, SKIN, ARMR, 4],
+  ];
+  const parts = [], pos = [], col = [], idx = [];
+  const c = new THREE.Color();
+  for (const [w, h, d, cx, cy, cz, color, pv, grp] of defs) {
+    const g = new THREE.BoxGeometry(w, h, d).translate(cx, cy, cz);
+    const base = pos.length / 3, a = g.attributes.position;
+    for (let i = 0; i < a.count; i++) { pos.push(a.getX(i), a.getY(i), a.getZ(i)); c.set(color); col.push(c.r, c.g, c.b); }
+    for (const i of g.index.array) idx.push(base + i);
+    parts.push({ start: base, n: a.count, pv, grp });
+    g.dispose();
+  }
+  const rest = Float32Array.from(pos), out = new Float32Array(pos.length);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(out, 3).setUsage(THREE.DynamicDrawUsage));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  geo.setIndex(idx);
+  const mesh = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }));
+  mesh.castShadow = true; mesh.receiveShadow = false; mesh.frustumCulled = false;
+  mesh.raycast = () => {}; mesh.name = 'player-body';
+  scene.add(mesh);
+  // angles: [hips, legL, legR, armL, armR] about x (positive swings forward)
+  function pose(x, y, z, yaw, ang) {
+    const cy = Math.cos(yaw), sy = Math.sin(yaw);
+    for (const p of parts) {
+      const ca = Math.cos(ang[p.grp]), sa = Math.sin(ang[p.grp]);
+      for (let i = p.start; i < p.start + p.n; i++) {
+        const px = rest[i * 3], py = rest[i * 3 + 1], pz = rest[i * 3 + 2];
+        const ry = py * ca - pz * sa, rz = py * sa + pz * ca;
+        const X = px + p.pv[0], Y = ry + p.pv[1], Z = rz + p.pv[2];
+        out[i * 3] = x + X * cy + Z * sy; out[i * 3 + 1] = y + Y; out[i * 3 + 2] = z - X * sy + Z * cy;
+      }
+    }
+    geo.attributes.position.needsUpdate = true;
+  }
+  return { mesh, pose };
+}
+
 export function build(ctx) {
   const { THREE, camera, params, onUpdate, renderer, colliders, data } = ctx;
-  if (params.has('shot')) return;
+  if (params.has('shot') && params.get('shot') !== 'none') return; // shot=none: player view (debug screenshots)
 
   const world = createWorld(colliders);
   const ground = createGround(ctx.terrain, ctx.floors);
@@ -196,6 +246,10 @@ export function build(ctx) {
   const pos = camera.position;
   let yaw = 0, pitch = 0, vy = 0, onGround = true, bob = 0, feet = 0, stepOff = 0;
   const vel = { x: 0, z: 0 };
+  if (params.get('look') === 'down') pitch = -1.1;           // debug: look at own body
+  if (params.has('pitch')) pitch = Math.max(-1.5, Math.min(1.5, (Number(params.get('pitch')) || 0) * Math.PI / 180));
+  const avatar = fly ? null : createAvatar(THREE, ctx.scene);
+  let phase = 0, swing = 0, tuck = 0;
   const keys = {};
 
   // spawn (colliders are filled by other modules before player.build runs; re-checked on first update)
@@ -253,7 +307,8 @@ export function build(ctx) {
     pitch = Math.max(-1.5, Math.min(1.5, pitch - e.movementY * 0.0022));
   });
 
-  let first = true;
+  let first = true, dbgN = 0;
+  const dbg = params.has('dbg'); // ?dbg: after a few frames, teleport onto a hill and publish eye-vs-terrain in document.title
   onUpdate(dt => {
     dt = Math.min(dt, 0.05);
     if (first) { // colliders were filled after our build: make sure the spawn is still free
@@ -317,6 +372,15 @@ export function build(ctx) {
       pos.y = feet + EYE + stepOff;
       world.resolve(pos, feet);
     }
+    if (avatar) {
+      const amp = Math.min(1, hs / WALK) * (sprint ? 0.8 : 0.55);
+      phase += hs * dt * 1.9;
+      tuck += ((onGround ? 0 : 1) - tuck) * (1 - Math.exp(-12 * dt));
+      swing += (amp - swing) * (1 - Math.exp(-10 * dt));
+      const l = Math.sin(phase * 2.2) * swing;
+      avatar.pose(pos.x, feet, pos.z, yaw, [0, l - tuck * 0.7, -l - tuck * 0.35, -l * 0.8, l * 0.8]);
+    }
+    if (dbg && ++dbgN === 5) { const T = ctx.terrain; const r = { at: [pos.x, pos.z], eyeMinusGround: pos.y - T.heightAt(pos.x, pos.z) }; ctx.player.teleport(-299, 457); r.tp = { x: pos.x, z: pos.z, eyeMinusGround: pos.y - T.heightAt(pos.x, pos.z), ground: T.heightAt(pos.x, pos.z) }; document.title = 'DBG ' + JSON.stringify(r); console.log(document.title); const d = document.createElement('div'); d.style.cssText = 'position:fixed;left:8px;top:60px;z-index:99;background:#000;color:#0f0;font:16px monospace;padding:6px'; d.textContent = document.title; document.body.appendChild(d); }
     const bobY = !fly && onGround ? Math.sin(bob * 2.2) * 0.035 * Math.min(1, hs / WALK) : 0;
     camera.rotation.set(pitch, yaw, 0, 'YXZ');
     pos.y += bobY;

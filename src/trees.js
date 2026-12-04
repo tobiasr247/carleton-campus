@@ -59,8 +59,8 @@ export function build(ctx) {
 
   // unit-height trees (crown heights ~1 => scale by tree height)
   const geos = {
-    maple: finish([lump(.38, 1, .9, 1, 0, .62, 0, 1), lump(.26, 1, .9, 1, .18, .84, .08, 2)], .65, 1),
-    oak: finish([lump(.4, 1.3, .8, 1.3, 0, .6, 0, 4), lump(.3, 1.2, .8, 1.2, .3, .68, .1, 5)], .6, 1),
+    maple: finish([lump(.38, 1, .9, 1, 0, .62, 0, 1), lump(.26, 1, .9, 1, .22, .8, .08, 2), lump(.22, 1, .9, 1, -.24, .5, -.1, 3)], .65, 1),
+    oak: finish([lump(.4, 1.3, .8, 1.3, 0, .6, 0, 4), lump(.3, 1.2, .8, 1.2, .34, .68, .1, 5), lump(.24, 1.2, .8, 1.2, -.36, .5, -.12, 6)], .6, 1),
     birch: finish([lump(.22, 1, 1.9, 1, 0, .68, 0, 7)], .7, 1),
     conifer: (() => {
       const c1 = new THREE.ConeGeometry(.3, .65, 6, 1, true), c2 = new THREE.ConeGeometry(.2, .5, 6, 1, true);
@@ -73,11 +73,11 @@ export function build(ctx) {
   // ---- colour palettes ---------------------------------------------------
   const hex = h => new THREE.Color(h);
   const pal = {
-    red: ['#b3261e', '#c0392b', '#9e1b1b', '#d1432b'],
-    orange: ['#e8731a', '#dd6b20', '#f08a24'],
-    yellow: ['#e9c02e', '#f2cf45', '#d9b020'],
+    red: ['#a8261e', '#b3302a', '#9a2a20'],
+    orange: ['#c8641e', '#d4741f', '#bf5a1a'],
+    yellow: ['#d9a02b', '#e0ad33', '#cf9524', '#e6b83a'],
     green: ['#5f8a2e', '#6f9a35', '#4f7a2a'],
-    rust: ['#a8501f', '#9a4a22', '#b8672a'],
+    rust: ['#a8442a', '#9a3f26', '#b5552a'],
     conifer: ['#1f4a2c', '#24542f', '#1a3f27'],
   };
   const pick = a => a[(rand() * a.length) | 0];
@@ -155,7 +155,7 @@ export function build(ctx) {
   }
   let extra = 0;
   for (const a of data.areas || []) {
-    if (a.kind !== 'wood' || !a.outer || extra >= 2000) continue;
+    if (a.kind !== 'wood' || !a.outer || extra >= 1700) continue;
     let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9, area = 0;
     const o = a.outer;
     for (let i = 0; i < o.length; i++) {
@@ -164,7 +164,7 @@ export function build(ctx) {
       area += x * z2 - x2 * z;
     }
     area = Math.abs(area) / 2;
-    const want = Math.min(Math.round(area / 60), 2000 - extra);
+    const want = Math.min(Math.round(area / 60), 1700 - extra);
     let got = 0, tries = 0;
     while (got < want && tries++ < want * 12) {
       const x = x0 + rand() * (x1 - x0), z = z0 + rand() * (z1 - z0);
@@ -172,6 +172,57 @@ export function build(ctx) {
       if (a.holes && a.holes.some(h => inRing(x, z, h))) continue;
       if (inBuilding(x, z)) continue;
       pts.push({ x, z, wood: true }); got++; extra++;
+    }
+  }
+
+  // ---- procedural fill trees on large lawns (campus area only) ----
+  {
+    let bx0 = 1e9, bx1 = -1e9, bz0 = 1e9, bz1 = -1e9;
+    for (const b of data.buildings) if (b.campus) for (const [x, z] of b.outer) { bx0 = Math.min(bx0, x); bx1 = Math.max(bx1, x); bz0 = Math.min(bz0, z); bz1 = Math.max(bz1, z); }
+    const M = 120; bx0 -= M; bx1 += M; bz0 -= M; bz1 += M;
+    const inRes = (x, z) => x > -110 && x < -70 && z > -227 && z < -60;
+    const existing = pts.slice();
+    const near = (x, z, d) => existing.some(q => Math.abs(q.x - x) < d && Math.abs(q.z - z) < d && Math.hypot(q.x - x, q.z - z) < d);
+    let fill = 0;
+    for (const a of data.areas || []) {
+      if (a.kind !== 'grass' || !a.outer || fill >= 700) continue;
+      let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9, ar = 0; const o = a.outer;
+      for (let i = 0; i < o.length; i++) {
+        const [x, z] = o[i], [x2, z2] = o[(i + 1) % o.length];
+        x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z); ar += x * z2 - x2 * z;
+      }
+      ar = Math.abs(ar) / 2;
+      if (ar < 1200 || x1 < bx0 || x0 > bx1 || z1 < bz0 || z0 > bz1) continue;
+      const tries = Math.min(Math.round(ar / 150), 160);
+      for (let k = 0; k < tries && fill < 700; k++) {
+        const x = x0 + rand() * (x1 - x0), z = z0 + rand() * (z1 - z0);
+        if (x < bx0 || x > bx1 || z < bz0 || z > bz1) continue;
+        const res = inRes(x, z);
+        if (!res && rand() > 0.35) continue;      // modest elsewhere, denser in the residence quad
+        if (!inRing(x, z, o) || (a.holes && a.holes.some(h => inRing(x, z, h)))) continue;
+        if (blocked(x, z) || nearBuilding(x, z, 6) || near(x, z, res ? 9 : 13)) continue;
+        // keep clear of footpaths (blocked() only covers the bed itself)
+        let onPath = false;
+        for (const g of segs) { if (x < g.x0 - 2 || x > g.x1 + 2 || z < g.z0 - 2 || z > g.z1 + 2) continue; if (segD(x, z, g.ax, g.az, g.bx, g.bz) < g.h + 2) { onPath = true; break; } }
+        if (onPath) continue;
+        const q = { x, z, fill: true }; pts.push(q); existing.push(q); fill++;
+      }
+    }
+  }
+
+  // residence quad lawn is untagged ground: scatter mature trees directly
+  {
+    const bad = (data.areas || []).filter(a => ['parking', 'pitch', 'pool', 'water', 'platform', 'railway', 'construction'].includes(a.kind) && a.outer);
+    const ex = pts.filter(q => q.x > -125 && q.x < -55 && q.z > -240 && q.z < -45);
+    let got = 0;
+    for (let k = 0; k < 2000 && got < 60; k++) {
+      const x = -110 + rand() * 40, z = -227 + rand() * 167;
+      if (blocked(x, z) || nearBuilding(x, z, 5) || bad.some(a => inRing(x, z, a.outer))) continue;
+      if (ex.some(q => Math.hypot(q.x - x, q.z - z) < 8)) continue;
+      let onPath = false;
+      for (const g of segs) { if (x < g.x0 - 2 || x > g.x1 + 2 || z < g.z0 - 2 || z > g.z1 + 2) continue; if (segD(x, z, g.ax, g.az, g.bx, g.bz) < g.h + 2) { onPath = true; break; } }
+      if (onPath) continue;
+      const q = { x, z, fill: true }; pts.push(q); ex.push(q); got++;
     }
   }
 
@@ -184,17 +235,17 @@ export function build(ctx) {
   for (const p of pts) {
     const r = rand();
     let v, base;
-    if (r < 0.15 || (p.wood && r < 0.3)) { v = 'conifer'; base = pick(pal.conifer); }
+    if (!p.fill && (r < 0.2 || (p.wood && r < 0.35))) { v = 'conifer'; base = pick(pal.conifer); }
     else {
       const q = rand();
-      if (q < 0.34) { base = pick(pal.red); v = rand() < .7 ? 'maple' : 'oak'; }
-      else if (q < 0.62) { base = pick(pal.orange); v = rand() < .7 ? 'maple' : 'oak'; }
-      else if (q < 0.84) { base = pick(pal.yellow); v = rand() < .6 ? 'birch' : 'maple'; }
-      else if (q < 0.92) { base = pick(pal.rust); v = 'oak'; }
+      if (q < 0.15) { base = pick(pal.red); v = rand() < .7 ? 'maple' : 'oak'; }
+      else if (q < 0.42) { base = pick(pal.orange); v = rand() < .7 ? 'maple' : 'oak'; }
+      else if (q < 0.74) { base = pick(pal.yellow); v = rand() < .5 ? 'birch' : 'maple'; }
+      else if (q < 0.84) { base = pick(pal.rust); v = 'oak'; }
       else { base = pick(pal.green); v = rand() < .5 ? 'oak' : 'maple'; }
     }
-    const h = v === 'conifer' ? 7 + rand() * 5 : v === 'birch' ? 6 + rand() * 6 : 6 + rand() * 8;
-    const w = v === 'birch' ? 0.8 : v === 'conifer' ? 0.9 : 1;
+    const h = v === 'conifer' ? 7 + rand() * 5 : p.fill ? 10 + rand() * 4 : v === 'birch' ? 8 + rand() * 4 : 8 + rand() * 5;
+    const w = v === 'birch' ? 0.8 : v === 'conifer' ? 0.9 : 0.7;
     const ry = rand() * Math.PI * 2;
     let wv = 0.85 + rand() * 0.3;
     const rf = { maple: 0.56, oak: 0.7, birch: 0.25, conifer: 0.3 }[v];
@@ -203,15 +254,16 @@ export function build(ctx) {
     if (blocked(p.x, p.z)) continue;
     if (nearBuilding(p.x, p.z, crownR + 1)) continue;
     const crownBase = v === 'conifer' ? 0.12 : 0.28;
+    const decid = v !== 'conifer', cs = decid ? 0.75 : 1, lift = decid ? 0.25 : 0;
     // trunk
     const gy = hAt(p.x, p.z) - 0.15;
     dummy.position.set(p.x, gy, p.z); dummy.rotation.set(0, ry, 0);
-    const th = h * (crownBase + 0.35), tr = Math.max(0.18, h * 0.028) * (v === 'birch' ? 0.7 : 1);
+    const th = h * (decid ? 0.55 : crownBase + 0.35), tr = Math.max(0.18, h * 0.028) * (v === 'birch' ? 0.7 : 1);
     dummy.scale.set(tr, th, tr); dummy.updateMatrix(); trunkM.push(dummy.matrix.clone());
     trunkC.push(col.set(v === 'birch' ? '#d8d2c4' : '#5a4130').offsetHSL(0, 0, (rand() - .5) * .06).clone());
     // crown
-    dummy.position.set(p.x, gy + h * (v === 'conifer' ? 0.05 : 0.0), p.z);
-    dummy.scale.set(h * w * wv, h, h * w * wv); dummy.updateMatrix();
+    dummy.position.set(p.x, gy + h * (v === 'conifer' ? 0.05 : lift), p.z);
+    dummy.scale.set(h * w * wv, h * cs, h * w * wv); dummy.updateMatrix();
     const c = hex(base); c.getHSL(hsl);
     c.setHSL(hsl.h + (rand() - .5) * .025, Math.min(1, hsl.s * (0.9 + rand() * .2)), hsl.l * (0.88 + rand() * .24));
     lists[v].push({ m: dummy.matrix.clone(), c });
