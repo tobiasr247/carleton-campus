@@ -17,3 +17,4 @@
 - 2026-12-04 [A6] landmarks/core.js: Dunton (brick corner piers, bronze glass, glass lobby, open crown), MacOdrum (brick body, east+west glass fronts, plaza, Carleton sign), quad lamps/benches/planters. Shots docs/shots/a6-{dunton,library,quad}.png
 - 2026-12-04 [orch] Round 1 review (15 items) dispatched to A2-A7; main.js import retry; OSM credit + not-affiliated line; no-cache tools/serve.py
 - 2026-12-04 [orch] Round 1 fixes all in (15/15). Published private artifact https://claude.ai/artifact/MPEFsTMh2MqggiMQSjFbKi (slug a5114e40-9239-4632-a338-dfd8fde38f35). Next: GitHub Pages (user asked about public hosting), phase 2 tunnels.
+- 2026-12-04: Public on GitHub Pages: https://tobiasr247.github.io/carleton-campus/ (repo github.com/tobiasr247/carleton-campus, deploys from main / root; push to main to update).
