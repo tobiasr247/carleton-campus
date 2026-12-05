@@ -9,6 +9,13 @@ const CAR = new Set(['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'u
 const plans = [];
 const flights = [];
 const flightStats = { n: 0, worst: 0, worstId: '' };
+const station = { ok: false };  // round 5: station underpass (planned in prepare, built in build)
+const extraDecks = [];
+const noStation = typeof location !== 'undefined' && /[?&]nostation/.test(location.search); // debug: old underpass for before/after shots
+const brickGeos = [];
+let brickTex = null;
+let keepOut = null; // fence/wall crossing segments (module level: used by build() before its later declarations)
+const fenceStats = { data: 0, drawn: 0 };
 
 // ---------------------------------------------------------------- small geometry helpers
 const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
@@ -282,9 +289,10 @@ function reconcileFlights(ctx) {
 let feats = [];
 const skipped = [];
 export async function prepare(ctx) {
-  plans.length = 0; feats = []; skipped.length = 0; flights.length = 0; flightStats.n = 0; flightStats.worst = 0;
+  plans.length = 0; extraDecks.length = 0; station.ok = false; feats = []; skipped.length = 0; flights.length = 0; flightStats.n = 0; flightStats.worst = 0;
   try { planStairs(ctx); } catch (e) { console.warn('structures stairs', e); }
   try { planUnderpasses(ctx); } catch (e) { console.warn('structures prepare', e); }
+  try { planStation(ctx); } catch (e) { console.warn('structures station', e); }
   try {
     const res = await fetch('data/features.json');
     if (res.ok) feats = (await res.json()).features || [];
@@ -292,7 +300,7 @@ export async function prepare(ctx) {
   try { prepareFeatures(ctx); } catch (e) { console.warn('structures features prepare', e); }
   try { reconcileFlights(ctx); } catch (e) { console.warn('structures flights reconcile', e); }
   try { carveFlights(ctx); } catch (e) { console.warn('structures flights carve', e); }
-  ctx.structures = { plans, feats, skipped, flights, flightStats }; // debug / other modules
+  ctx.structures = { plans, feats, skipped, flights, flightStats, fenceStats, station }; // debug / other modules
 }
 
 function polyArea(r) { let a = 0; for (let i = 0; i < r.length; i++) { const j = (i + 1) % r.length; a += r[i][0] * r[j][1] - r[j][0] * r[i][1]; } return a / 2; }
@@ -323,6 +331,7 @@ function planStairs(ctx) {
   for (const r of ctx.data.roads) {
     if (r.kind !== 'steps' || r.campusTunnel || r.tunnel) continue;
     if (r.id === 282079591) continue; // A6 owns the MacOdrum entrance steps
+    if (r.id === 29570485 && !noStation) continue;  // Nicol stairs into the station underpass: planStation()
     const p = r.pts[0]; if (Math.abs(p[0]) > 700 || Math.abs(p[1]) > 800) continue; // off campus
     planFlight(ctx, { id: r.id, pts: r.pts, width: r.width, steps: r.steps, incline: r.incline, covered: r.covered });
   }
@@ -367,6 +376,7 @@ function planUnderpasses(ctx) {
     feats.push({ type: car ? 'road' : 'path', pts: r.pts, w: r.width || (car ? 6 : 2.5), pri: car ? 2 : 1 });
   }
   for (const r of data.roads) {
+    if (r.id === 29570197 && !noStation) continue; // station underpass: planStation()
     if (!r.tunnel || r.campusTunnel || r.tunnelKind === 'building_passage' || r.kind.startsWith('waterway_') || r.pts.length < 2) continue;
     // find the thing crossing above (way extended 3 m at both ends)
     const pts = r.pts.map(p => p.slice());
@@ -406,16 +416,74 @@ function planUnderpasses(ctx) {
     plans.push({ way: r, W: WW, yp, S, X, f, ya, yb, base, deckTh, ftype: best.f.type, fw: best.f.w, A0, A1, F0, F1, P0, P1, yA0, yA1, E, hf, dlen });
   }
 }
+
+// ---------------------------------------------------------------- station underpass (round 5)
+// Route (user): from the station the cycleway runs PARALLEL to the tracks sloping down, turns left (east) and passes
+// under both tracks, then climbs out. OSM: 1223916707 + 29570197 (tunnel) + 1036402611, stairs 29570485 from Nicol.
+function planStation(ctx) {
+  if (noStation) return;
+  const { data, terrain } = ctx, H = terrain.heightAt;
+  const by = id => data.roads.find(r => r.id === id);
+  const A = by(1223916707), T = by(29570197), B = by(1036402611), S = by(29570485);
+  if (!A || !T || !B || !S) return;
+  const vr = [...A.pts, ...T.pts.slice(1), ...B.pts.slice(1)];
+  const near = (q) => { let bi = 0; vr.forEach((p, i) => { if (dist(p, q) < dist(vr[bi], q)) bi = i; }); return bi; };
+  const iD0 = near([-14, 66]), iD1 = near([-16, 122]), iT0 = near([-6, 130]), iT1 = near([7, 131]), iJ = near([-10, 129]);
+  const d = dens(vr, 2), cs = cum(d);
+  const sOf = (q) => { let bi = 0; d.forEach((p, i) => { if (dist(p, q) < dist(d[bi], q)) bi = i; }); return cs[bi]; };
+  const sD0 = sOf(vr[iD0]), sD1 = sOf(vr[iD1]), sA0 = sOf(vr[iT1]), sEnd = cs[cs.length - 1];
+  // the two tracks crossing the tunnel segment (extended 6 m each side)
+  const a0 = vr[iT0], a1 = vr[iT1], au = unit(a0, a1);
+  const e0 = [a0[0] - au[0] * 6, a0[1] - au[1] * 6], e1 = [a1[0] + au[0] * 6, a1[1] + au[1] * 6];
+  const decks = [];
+  for (const r of data.rail) {
+    if (r.tunnel || r.bridge) continue;
+    for (let i = 0; i < r.pts.length - 1; i++) {
+      const h = segInter(e0, e1, r.pts[i], r.pts[i + 1]); if (!h) continue;
+      const f = unit(r.pts[i], r.pts[i + 1]), X = [e0[0] + (e1[0] - e0[0]) * h.t, e0[1] + (e1[1] - e0[1]) * h.t];
+      if (decks.some(k => dist(k.X, X) < 3)) continue;
+      const Sd = 12, ya = H(X[0] - f[0] * (Sd / 2 + 2), X[1] - f[1] * (Sd / 2 + 2)), yb = H(X[0] + f[0] * (Sd / 2 + 2), X[1] + f[1] * (Sd / 2 + 2));
+      decks.push({ X, f, S: Sd, ya, yb, fw: 6, ftype: 'rail', th: 0.8 });
+    }
+  }
+  if (!decks.length) return;
+  const base = decks.reduce((v, k) => v + (k.ya + k.yb) / 2, 0) / decks.length;
+  const yp = base - 0.8 - 3.0;
+  const gs = d.map(q => H(q[0], q[1]));
+  const g0 = gs[d.findIndex((q, i) => cs[i] >= sD0)];
+  const gEnd = gs[gs.length - 1];
+  const prof = (s) => s <= sD0 ? 1e9 : s < sD1 ? g0 + (yp - g0) * (s - sD0) / (sD1 - sD0) : s <= sA0 ? yp : yp + (gEnd - yp) * (s - sA0) / (sEnd - sA0);
+  const fy = d.map((q, i) => Math.min(gs[i], prof(cs[i])));
+  const n = normals(d), HW = 1.9;
+  const topL = d.map((q, i) => H(q[0] + n[i][0] * 3.2, q[1] + n[i][1] * 3.2)), topR = d.map((q, i) => H(q[0] - n[i][0] * 3.2, q[1] - n[i][1] * 3.2));
+  // carve (8 m wide: grid is 4 m); walls (1.8 m thick brick blocks) hold the rest
+  for (let i = 0; i < d.length - 1; i++) if (gs[i] - fy[i] > 0.05 || gs[i + 1] - fy[i + 1] > 0.05) terrain.carveLine([d[i], d[i + 1]], 8, fy[i], fy[i + 1], 1.5);
+  // stairs from in front of Nicol (OSM 29570485), full depth down to the path floor
+  const hi = S.pts[S.pts.length - 1], rise = H(hi[0], hi[1]) - yp;
+  planFlight(ctx, { id: S.id, pts: S.pts, width: 4, steps: Math.max(10, Math.round(rise / 0.17)), rise, incline: 'up', noRail: false });
+  const fl = flights[flights.length - 1];
+  let arm = null;
+  if (fl && fl.id === S.id) {
+    const J = vr[iJ], Bp = [fl.pads[0].x0, fl.pads[0].z0];
+    const ad = dens([J, Bp], 1.5), an = normals(ad);
+    arm = { d: ad, n: an, J, B: Bp, topL: ad.map((q, i) => H(q[0] + an[i][0] * 3.0, q[1] + an[i][1] * 3.0)), topR: ad.map((q, i) => H(q[0] - an[i][0] * 3.0, q[1] - an[i][1] * 3.0)) };
+    terrain.carveLine([J, Bp], 8, yp, yp, 1.5);
+  }
+  Object.assign(station, { ok: true, d, cs, n, fy, gs, topL, topR, arm, yp, decks, HW, sD0, sD1, sA0, sEnd, vr, descent: (g0 - yp) / (sD1 - sD0), ascent: (gEnd - yp) / (sEnd - sA0), rise });
+  extraDecks.push(...decks);
+}
 function unit(a, b) { const L = dist(a, b) || 1; return [(b[0] - a[0]) / L, (b[1] - a[1]) / L]; }
 
 // ---------------------------------------------------------------- build
 export function build(ctx) {
   const { scene, data, colliders, terrain } = ctx, H = terrain.heightAt;
   for (const k in buckets) delete buckets[k];
+  keepOut = null; fenceStats.data = 0; fenceStats.drawn = 0; brickGeos.length = 0;
   const guard = (name, fn) => { try { fn(); } catch (e) { console.warn('structures: ' + name, e); } };
 
   flights.forEach((fl, i) => guard('flight ' + i, () => flightBuild(fl)));
   plans.forEach((p, i) => guard('underpass ' + i, () => underpass(p)));
+  guard('station underpass', stationBuild);
   data.roads.forEach((r, i) => {
     if (r.bridge && !r.kind.startsWith('waterway_') && r.kind !== 'steps' && !r.campusTunnel && r.pts.length >= 2) guard('bridge ' + i, () => bridge(r, 'road'));
   });
@@ -444,8 +512,16 @@ export function build(ctx) {
     brick: new THREE.MeshStandardMaterial({ color: COLORS.brick, roughness: 0.95, side: THREE.DoubleSide }),
     stone: new THREE.MeshStandardMaterial({ color: COLORS.stone, roughness: 0.95, side: THREE.DoubleSide }),
     black: new THREE.MeshBasicMaterial({ color: 0x08080a, side: THREE.DoubleSide }),
-    mesh: new THREE.MeshStandardMaterial({ color: 0x70767c, roughness: 0.6, metalness: 0.5, transparent: true, opacity: 0.22, side: THREE.DoubleSide, depthWrite: false }),
+    wallBack: new THREE.MeshStandardMaterial({ color: 0x7f7f7c, roughness: 0.95, side: THREE.DoubleSide }),
+    tunnel: new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide }),
+    tunnel_joint: new THREE.MeshBasicMaterial({ color: 0x0c0c0e, side: THREE.DoubleSide }),
+    mesh: new THREE.MeshStandardMaterial({ color: 0x70767c, roughness: 0.6, metalness: 0.5, transparent: true, opacity: 0.38, side: THREE.DoubleSide, depthWrite: false }),
   };
+  if (brickGeos.length) {
+    const g = mergeGeometries(brickGeos.map(x => x.toNonIndexed ? (x.index ? x.toNonIndexed() : x) : x), false);
+    if (g) { const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ map: brickTexture(), roughness: 0.95, side: THREE.DoubleSide })); m.name = 'structures-brick'; m.frustumCulled = false; m.receiveShadow = true; scene.add(m); }
+    brickGeos.forEach(x => x.dispose());
+  }
   for (const k in buckets) {
     const g = mergeGeometries(buckets[k], false);
     if (!g) continue;
@@ -527,6 +603,85 @@ export function build(ctx) {
         }
         strip('conc', line, yb, yt, 0.12);
       }
+    }
+  }
+
+  // ============================================================ station underpass (round 5)
+  function brickTexture() {
+    if (brickTex) return brickTex;
+    const W = 512, Hh = 512, cv = document.createElement('canvas'); cv.width = W; cv.height = Hh;
+    const g = cv.getContext('2d'); g.fillStyle = '#a3a39f'; g.fillRect(0, 0, W, Hh); // mortar
+    const cols = ['#8d8d8a', '#8a8a87', '#7b7b78', '#848481', '#92928e', '#777774'];
+    let seed = 7; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+    const bw = W / 5, bh = Hh / 8;           // 5 bricks x 8 courses per tile = 1.075 m x 0.52 m
+    for (let r = 0; r < 8; r++) for (let c = -1; c < 5; c++) {
+      g.fillStyle = cols[Math.floor(rnd() * cols.length)];
+      const x = c * bw + (r % 2 ? bw / 2 : 0);
+      g.fillRect(x + 2, r * bh + 2, bw - 4, bh - 4);
+      g.fillRect(x + 2 + W, r * bh + 2, bw - 4, bh - 4);
+    }
+    const t = new THREE.CanvasTexture(cv); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+    return (brickTex = t);
+  }
+  // wall pair along a centre line: block (flat grey back/outer/top), brick inner face (uv), concrete coping, guard rail
+  function brickWall(d, n, cs, fy, ytop, sg, hwIn, skip) {
+    const T = 0.9, N = d.length;
+    const off = (i, o) => [d[i][0] + n[i][0] * sg * o, d[i][1] + n[i][1] * sg * o];
+    let run = [];
+    const flush = () => {
+      if (run.length >= 2) {
+        const idx = run, ctr = idx.map(i => off(i, hwIn + T)), yb = idx.map(i => fy[i] - 0.3), yt = idx.map(i => ytop[i]);
+        strip('wallBack', ctr, yb, yt, T);
+        polyColliders(colliders, ctr, yb, yt, T + 0.05);
+        const pos = [], uv = [];
+        for (let k = 0; k < idx.length - 1; k++) {
+          const i = idx[k], j = idx[k + 1], A = off(i, hwIn - 0.02), Bq = off(j, hwIn - 0.02);
+          const u0 = cs[i] / 1.075, u1 = cs[j] / 1.075, b0 = fy[i] - 0.3, b1 = fy[j] - 0.3, t0 = ytop[i], t1 = ytop[j], V = 1 / 0.52;
+          pos.push(A[0], b0, A[1], Bq[0], b1, Bq[1], Bq[0], t1, Bq[1], A[0], b0, A[1], Bq[0], t1, Bq[1], A[0], t0, A[1]);
+          uv.push(u0, b0 * V, u1, b1 * V, u1, t1 * V, u0, b0 * V, u1, t1 * V, u0, t0 * V);
+        }
+        const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.computeVertexNormals(); brickGeos.push(g);
+        const cap = idx.map(i => off(i, hwIn + 0.33));
+        strip('conc', cap, yt.map(v => v - 0.04), yt.map(v => v + 0.1), 0.38);
+        // guard rail where the drop is more than 0.9 m
+        let rr = [];
+        const fr = () => { if (rr.length > 1) railing('metal', rr.map(k => off(idx[k], hwIn + 0.25)), rr.map(k => yt[k] + 0.1)); rr = []; };
+        idx.forEach((i, k) => { if (yt[k] - fy[i] > 0.9) rr.push(k); else fr(); }); fr();
+      }
+      run = [];
+    };
+    for (let i = 0; i < N; i++) { if (ytop[i] - fy[i] > 0.12 && !skip(i, sg)) run.push(i); else flush(); }
+    flush();
+  }
+  function stationBuild() {
+    if (!station.ok) return;
+    const { d, cs, n, fy, topL, topR, arm, yp, decks, HW } = station;
+    // under the rail decks the wall tops stop inside the slab
+    const deckBottom = (x, z) => { for (const k of decks) { const u = (x - k.X[0]) * k.f[0] + (z - k.X[1]) * k.f[1], v = -(x - k.X[0]) * k.f[1] + (z - k.X[1]) * k.f[0]; if (Math.abs(u) <= k.S / 2 + 0.2 && Math.abs(v) <= 6.5) return k.ya + (k.yb - k.ya) * (u + k.S / 2) / k.S - 0.5; } return null; };
+    const tops = (src, sg, pts, nn) => src.map((g, i) => { const db = deckBottom(pts[i][0], pts[i][1]); const t = g + 0.05; return db === null ? t : Math.min(t, db); });
+    const yL = tops(topL, 1, d, n), yR = tops(topR, -1, d, n);
+    const armDist = (i) => { if (!arm) return 99; const q = d[i], a = [arm.J[0] + (arm.B[0] - arm.J[0]) * 0.3, arm.J[1] + (arm.B[1] - arm.J[1]) * 0.3]; return segDist(q, a, arm.B); };
+    const skipMain = (i, sg) => armDist(i) < 3.1 + (Math.abs(sg) ? 0 : 0) && Math.abs(d[i][1] - arm.J[1]) < 6 && ((d[i][1] + n[i][1] * sg * (HW + 0.9)) > arm.J[1] + 0.5);
+    brickWall(d, n, cs, fy, yL, 1, HW, skipMain);
+    brickWall(d, n, cs, fy, yR, -1, HW, skipMain);
+    strip('asphalt', d, fy.map(v => v - 0.6), d.map((q, i) => Math.max(fy[i] + 0.1, H(q[0], q[1]) + 0.04)), HW + 0.05); // slab never under the carved terrain grid
+    if (arm) {
+      const ytA = (src, pts) => src.map(g => g + 0.05);
+      const fA = arm.d.map(() => yp);
+      brickWall(arm.d, arm.n, arm.d.map((q, i) => i * 1.5), fA, ytA(arm.topL), 1, 2.1, () => false);
+      brickWall(arm.d, arm.n, arm.d.map((q, i) => i * 1.5), fA, ytA(arm.topR), -1, 2.1, () => false);
+      strip('asphalt', arm.d, fA.map(v => v - 0.6), arm.d.map((q, i) => Math.max(fA[i] + 0.1, H(q[0], q[1]) + 0.04)), 2.15);
+    }
+    // rail decks over the opening (siding + main track)
+    for (const k of decks) {
+      const x0 = k.X[0] - k.f[0] * k.S / 2, z0 = k.X[1] - k.f[1] * k.S / 2, x1 = k.X[0] + k.f[0] * k.S / 2, z1 = k.X[1] + k.f[1] * k.S / 2;
+      deckPiece({ x0, z0, x1, z1, y0: k.ya, y1: k.yb, w: k.fw + 0.6, th: k.th, kind: 'rail', parapet: 'none', body: 'soffit' });
+    }
+    // measured check data for the report
+    station.check = [];
+    for (let s = 0; s <= cs[cs.length - 1]; s += 5) {
+      let i = cs.findIndex(v => v >= s); if (i < 0) i = cs.length - 1;
+      station.check.push({ s: Math.round(s), x: +d[i][0].toFixed(1), z: +d[i][1].toFixed(1), floor: +fy[i].toFixed(2), terrain: +H(d[i][0], d[i][1]).toFixed(2), wallL: +yL[i].toFixed(2), wallR: +yR[i].toFixed(2) });
     }
   }
 
@@ -647,45 +802,89 @@ export function build(ctx) {
     }
   }
 
-  // ============================================================ rail tunnel portals
+  // ============================================================ rail tunnel portals (round 5)
+  // Concrete headwall with a rectangular opening, retaining wing walls, a 14 m lined tunnel box with a darkening
+  // gradient (vertex colours, not a solid black face), track running into it and a dark end that reads as "continues".
   function portals() {
     const T = data.rail.filter(r => r.tunnel && r.pts.length >= 2);
     const ends = [];
-    T.forEach((r, ri) => { ends.push({ p: r.pts[0], q: r.pts[1], ri }); ends.push({ p: r.pts[r.pts.length - 1], q: r.pts[r.pts.length - 2], ri }); });
+    T.forEach((r, ri) => { ends.push({ p: r.pts[0], q: r.pts[1], ri, r }); ends.push({ p: r.pts[r.pts.length - 1], q: r.pts[r.pts.length - 2], ri, r }); });
     for (const e of ends) {
       if (ends.some(o => o.ri !== e.ri && dist(o.p, e.p) < 3)) continue;
-      const d = unit(e.p, e.q), sx = -d[1], sz = d[0];
-      const y = H(e.p[0], e.p[1]);
-      const ahead = H(e.p[0] + d[0] * 3, e.p[1] + d[1] * 3);
-      const ht = clamp(ahead - y + 1.2, 6.5, 14), wd = 11;
-      // face: wall with arched opening
-      const sh = new THREE.Shape([new THREE.Vector2(-wd / 2, -0.4), new THREE.Vector2(wd / 2, -0.4), new THREE.Vector2(wd / 2, ht), new THREE.Vector2(-wd / 2, ht)]);
-      const hole = new THREE.Path(); const hw = 2.9, hh = 4.6;
-      hole.moveTo(-hw, 0); hole.lineTo(hw, 0); hole.lineTo(hw, hh); hole.absarc(0, hh, hw, 0, Math.PI, false); hole.lineTo(-hw, 0);
-      sh.holes.push(hole);
-      const g = new THREE.ExtrudeGeometry(sh, { depth: 0.9, bevelEnabled: false, curveSegments: 10 });
-      // local x = across (side), y up, z = into the tunnel; rotate so +z -> d, +x -> side
-      const m = new THREE.Matrix4().makeBasis(new THREE.Vector3(-sx, 0, -sz), new THREE.Vector3(0, 1, 0), new THREE.Vector3(d[0], 0, d[1]));
-      g.applyMatrix4(m); g.translate(e.p[0], y, e.p[1]); put('conc', g);
-      const dark = new THREE.BoxGeometry(hw * 2 - 0.1, hh + hw, 12); dark.applyMatrix4(m); dark.translate(e.p[0], y + (hh + hw) / 2, e.p[1]); put('black', dark);
-      // cornice
-      box('concDark', e.p[0] - d[0] * 0.2, y + ht + 0.15, e.p[1] - d[1] * 0.2, wd + 0.8, 0.3, 1.5, Math.atan2(-d[0], -d[1]));
-      // wing walls diverging outwards
-      for (const sg of [-1, 1]) {
-        const line = []; const yb2 = [], yt2 = [];
-        for (let k = 0; k <= 5; k++) {
-          const t = k * 2.2, lat = wd / 2 + t * 0.35;
-          const x = e.p[0] + sx * sg * lat - d[0] * t, z = e.p[1] + sz * sg * lat - d[1] * t;
-          line.push([x, z]); const gh = H(x + sx * sg * 1.2, z + sz * sg * 1.2);
-          yb2.push(Math.min(gh, y) - 0.4); yt2.push(Math.max(gh + 0.1, y + 0.6));
-        }
-        strip('conc', line, yb2, yt2, 0.25);
-        polyColliders(colliders, line, yb2, yt2, 0.3);
-      }
-      // block walking into the dark opening
-      const c = [[-wd / 2, 0], [wd / 2, 0], [wd / 2, 9], [-wd / 2, 9]].map(([a, b]) => [e.p[0] + sx * a + d[0] * b, e.p[1] + sz * a + d[1] * b]);
-      colliders.addPolygon(c, y - 1.5, y + ht);
+      portal(e);
     }
+  }
+  function TG(key, pos, col) { // gradient quad list -> geometry with vertex colours in bucket `key`
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    put(key, g);
+  }
+  function portal(e) {
+    const NE = [-60, -333], SW = [-114, -415];
+    const gNE = dist(e.p, NE) < 6, gSW = dist(e.p, SW) < 6, garage = gNE || gSW; // P18 span: soffit at 8.6 (data/overrides.json)
+    const d = garage ? unit(e.p, gNE ? SW : NE) : unit(e.p, e.q), lat = [d[1], -d[0]];            // d = into the tunnel, lat = across
+    const P = (l, dep) => [e.p[0] + lat[0] * l + d[0] * dep, e.p[1] + lat[1] * l + d[1] * dep];
+    const y = H(e.p[0], e.p[1]);
+    const top = garage ? 8.65 : y + clamp(H(e.p[0] + d[0] * 3, e.p[1] + d[1] * 3) - y + 1.2, 6.5, 14);
+    const wd = garage ? 10.8 : 12, ow = 3.4, oh = garage ? 5.4 : 5.0, DEEP = garage ? dist(NE, SW) : 14;  // opening half width, clear height, tunnel depth
+    const lb = (key, l0, l1, dep0, dep1, y0, y1) => {              // axis-aligned (in portal space) box
+      const w = Math.abs(l1 - l0), dp = Math.abs(dep1 - dep0), g = new THREE.BoxGeometry(w, y1 - y0, dp);
+      g.applyMatrix4(new THREE.Matrix4().makeBasis(new THREE.Vector3(lat[0], 0, lat[1]), new THREE.Vector3(0, 1, 0), new THREE.Vector3(d[0], 0, d[1])));
+      const c = P((l0 + l1) / 2, (dep0 + dep1) / 2); g.translate(c[0], (y0 + y1) / 2, c[1]); put(key, g);
+    };
+    // headwall: two piers + lintel (proud of the garage / hill face by 0.5 m)
+    for (const sg of [-1, 1]) lb('conc', sg * ow, sg * wd / 2, -0.5, 0.6, y - 0.6, top);
+    lb('conc', -ow, ow, -0.5, 0.6, y + oh + 0.3, top);
+    if (!garage) lb('concDark', -wd / 2 - 0.2, wd / 2 + 0.2, -0.55, 0.7, top, top + 0.28);                   // coping
+    lb('concDark', -ow - 0.15, ow + 0.15, -0.55, 0.65, y + oh, y + oh + 0.3);                         // lintel soffit band
+    // wing walls: diverge outwards, retain the slope, concrete coping
+    for (const sg of [-1, 1]) {
+      const line = [], yb = [], yt = [];
+      for (let k = 0; k <= 6; k++) {
+        const t = k * 2.0, l = (wd / 2 - 0.2 + t * 0.4) * sg, q = P(l, -0.5 - t);
+        const gh = Math.max(H(...P(l + sg * 1.4, -0.5 - t)), H(...q));
+        line.push(q); yb.push(Math.min(gh, y) - 0.5); yt.push(Math.max(gh + 0.15, y + 0.9));
+      }
+      strip('conc', line, yb, yt, 0.25);
+      strip('concDark', line, yt.map(v => v - 0.02), yt.map(v => v + 0.12), 0.38);
+      polyColliders(colliders, line, yb, yt, 0.3);
+      const tall = []; line.forEach((q, i) => { if (yt[i] - y > 2) tall.push(i); });
+      if (tall.length > 1) railing('metal', tall.map(i => line[i]), tall.map(i => yt[i] + 0.1));
+    }
+    // lined tunnel box. Hillside portals: gradient to a dark end. P18 (garage): a through passage, daylight at the far
+    // end, dark-grey soffit with lights; built once from the NE end for the full 98 m.
+    if (!gSW) {
+      const SL = garage ? Math.ceil(DEEP / 6) : 7, pos = [], col = [];
+      const shade = (dep) => { if (garage) return 0.6 - 0.12 * Math.sin(Math.PI * clamp(dep / DEEP, 0, 1)); const t = clamp(dep / DEEP, 0, 1); return 0.58 * Math.pow(1 - t, 1.6) + 0.03; };
+      const v = (l, dep, yy) => { const q = P(l, dep); return [q[0], yy, q[1]]; };
+      const quad = (A, B, C, D, sa, sb) => { pos.push(...A, ...B, ...C, ...A, ...C, ...D); const c = (s2) => [s2 * 0.96, s2, s2 * 0.92]; col.push(...c(sa), ...c(sb), ...c(sb), ...c(sa), ...c(sb), ...c(sa)); };
+      for (let k = 0; k < SL; k++) {
+        const d0 = DEEP * k / SL, d1 = DEEP * (k + 1) / SL, s0 = shade(d0), s1 = shade(d1);
+        quad(v(-ow, d0, y + 0.04), v(ow, d0, y + 0.04), v(ow, d1, y + 0.04), v(-ow, d1, y + 0.04), s0 * 0.7, s1 * 0.7);
+        quad(v(-ow, d0, y + oh), v(ow, d0, y + oh), v(ow, d1, y + oh), v(-ow, d1, y + oh), garage ? 0.22 : s0 * 0.9, garage ? 0.22 : s1 * 0.9);
+        quad(v(-ow, d0, y + 0.04), v(-ow, d1, y + 0.04), v(-ow, d1, y + oh), v(-ow, d0, y + oh), s0, s1);
+        quad(v(ow, d0, y + 0.04), v(ow, d1, y + 0.04), v(ow, d1, y + oh), v(ow, d0, y + oh), s0, s1);
+      }
+      if (!garage) quad(v(-ow, DEEP, y + 0.04), v(ow, DEEP, y + 0.04), v(ow, DEEP, y + oh), v(-ow, DEEP, y + oh), 0.02, 0.02);
+      if (garage) for (let dep = 6; dep < DEEP - 3; dep += 8) for (const o of [-1.4, 1.4]) { // ceiling lights (unlit bright quads)
+        quad(v(o - 0.25, dep - 0.9, y + oh - 0.03), v(o + 0.25, dep - 0.9, y + oh - 0.03), v(o + 0.25, dep + 0.9, y + oh - 0.03), v(o - 0.25, dep + 0.9, y + oh - 0.03), 1.5, 1.5);
+      }
+      TG('tunnel', pos, col);
+      const step = garage ? 12 : 3.5;
+      for (let dep = step; dep < DEEP - 1; dep += step) for (const sg of [-1, 1]) lb(garage ? 'conc' : 'tunnel_joint', sg * (ow - 0.02), sg * (ow - (garage ? 0.5 : 0.05)), dep - (garage ? 0.4 : 0.05), dep + (garage ? 0.4 : 0.05), y + 0.04, y + oh);
+    }
+    // track: two rails + sleepers running out of the opening (to 8 m outside) and into the tunnel
+    const tEnd = gSW ? 0 : garage ? DEEP : DEEP - 0.5; // garage: rails run the whole passage from the NE end
+    for (const o of [-0.72, 0.72]) { const a = P(o, -8), b2 = P(o, tEnd); bar('steel', a[0], y + 0.18, a[1], b2[0], y + 0.18, b2[1], 0.12); }
+    for (let dep = -8; dep < tEnd; dep += 0.9) lb('wood', -1.3, 1.3, dep - 0.12, dep + 0.12, y + 0.04, y + 0.12);
+    // floor + colliders: walk in, blocked at the dark end and by the lining sides
+    if (!gSW) {
+      ctx.floors.push({ ring: [P(-ow, 0), P(ow, 0), P(ow, DEEP), P(-ow, DEEP)], kind: 'tunnel', heightAt: () => y + 0.05 });
+      if (!garage) colliders.addPolygon([P(-ow - 0.5, DEEP), P(ow + 0.5, DEEP), P(ow + 0.5, DEEP + 1), P(-ow - 0.5, DEEP + 1)], y - 1.5, y + oh + 3);
+      for (const sg of [-1, 1]) colliders.addPolygon([P(sg * ow, 0), P(sg * (ow + 0.6), 0), P(sg * (ow + 0.6), DEEP), P(sg * ow, DEEP)], y - 1.5, garage ? y + oh : top);
+    }
+    for (const sg of [-1, 1]) colliders.addPolygon([P(sg * ow, -0.5), P(sg * wd / 2, -0.5), P(sg * wd / 2, 0.6), P(sg * ow, 0.6)], y - 1.5, top);
   }
 
   // ============================================================ photo-derived features
@@ -763,43 +962,81 @@ export function build(ctx) {
   }
 
   // ============================================================ barriers
-  // segments of roads/paths/stairs/underpass cuts that fences and walls must not cross
-  let keepOut = null;
+  // Walkable ways that fences / walls must not block. Round 5: a fence is only cut where it actually CROSSES one
+  // (gap = way width + 1 m, widened for oblique crossings); runs that merely sit beside a path or the rail stay whole.
+  // (keepOut lives at module level: it used to be declared further down build() and threw a TDZ error, which silently
+  // dropped EVERY fence / wall / kerb in round 4.)
   function buildKeepOut() {
     keepOut = [];
     for (const r of data.roads) {
       if (!r.pts || r.pts.length < 2 || r.tunnel || r.campusTunnel || r.bridge || r.kind.startsWith('waterway_')) continue;
-      const hwr = Math.max(r.width || (CAR.has(r.kind) ? 6 : 2.5), 2) / 2 - (CAR.has(r.kind) ? 0.3 : 0.1);
-      for (let i = 0; i < r.pts.length - 1; i++) keepOut.push([r.pts[i], r.pts[i + 1], hwr]);
+      const hwr = Math.max(r.width || (CAR.has(r.kind) ? 6 : 2.5), 2) / 2;
+      for (let i = 0; i < r.pts.length - 1; i++) keepOut.push([r.pts[i], r.pts[i + 1], hwr, null]);
+    }
+    if (station.ok) {
+      for (let i = 0; i < station.d.length - 1; i++) if (station.gs[i] - station.fy[i] > 0.3 || station.cs[i] > station.sD0 - 1) keepOut.push([station.d[i], station.d[i + 1], 2.8, true]);
+      if (station.arm) for (let i = 0; i < station.arm.d.length - 1; i++) keepOut.push([station.arm.d[i], station.arm.d[i + 1], 2.8, true]);
     }
     for (const p of plans) {
       const line = [p.A0, p.F0, p.F1, p.A1];
-      for (let i = 0; i < line.length - 1; i++) keepOut.push([line[i], line[i + 1], p.W / 2 + 0.6]);
+      for (let i = 0; i < line.length - 1; i++) keepOut.push([line[i], line[i + 1], p.W / 2 + 0.6, p]);
     }
   }
-  function blockedPt(x, z) {
-    for (const [a, b, hw] of keepOut) {
-      if (x < Math.min(a[0], b[0]) - hw || x > Math.max(a[0], b[0]) + hw || z < Math.min(a[1], b[1]) - hw || z > Math.max(a[1], b[1]) + hw) continue;
-      if (segDist([x, z], a, b) < hw) return true;
+  // inside the deck footprint of an underpass? returns deck top y or null
+  function deckAt(x, z) {
+    for (const p of [...plans, ...extraDecks]) {
+      const u = (x - p.X[0]) * p.f[0] + (z - p.X[1]) * p.f[1], v = -(x - p.X[0]) * p.f[1] + (z - p.X[1]) * p.f[0];
+      const dw = p.fw + (p.ftype === 'path' ? 1.2 : 1.6);
+      if (Math.abs(u) <= p.S / 2 && Math.abs(v) <= dw / 2 + 0.3) return p.ya + (p.yb - p.ya) * (u + p.S / 2) / p.S + 0.05;
     }
-    return false;
+    return null;
+  }
+  function groundY(x, z) { const h = H(x, z), d = deckAt(x, z); return d === null ? h : Math.max(h, d); }
+  function nearRail(q) { return data.rail.some(r => { for (let i = 0; i < r.pts.length - 1; i++) if (segDist(q, r.pts[i], r.pts[i + 1]) < 25) return true; return false; }); }
+  function clipAtCrossings(pts) {
+    const S = cum(pts), tot = S[S.length - 1], gaps = [];
+    for (let i = 0; i < pts.length - 1; i++) {
+      const P = pts[i], Q = pts[i + 1], L = S[i + 1] - S[i]; if (L < 1e-3) continue;
+      const fx = (Q[0] - P[0]) / L, fz = (Q[1] - P[1]) / L;
+      const x0 = Math.min(P[0], Q[0]) - 12, x1 = Math.max(P[0], Q[0]) + 12, z0 = Math.min(P[1], Q[1]) - 12, z1 = Math.max(P[1], Q[1]) + 12;
+      for (const [a, b2, hw, plan] of keepOut) {
+        if (Math.max(a[0], b2[0]) < x0 || Math.min(a[0], b2[0]) > x1 || Math.max(a[1], b2[1]) < z0 || Math.min(a[1], b2[1]) > z1) continue;
+        const h = segInter(P, Q, a, b2); if (!h) continue;
+        const X = [P[0] + (Q[0] - P[0]) * h.t, P[1] + (Q[1] - P[1]) * h.t];
+        if (plan && deckAt(X[0], X[1]) !== null) continue; // fence runs over the deck: no gap
+        const el = Math.hypot(b2[0] - a[0], b2[1] - a[1]) || 1, sinT = Math.abs(fx * (b2[1] - a[1]) / el - fz * (b2[0] - a[0]) / el);
+        const half = Math.min(10, (hw + 0.5) / Math.max(sinT, 0.3));
+        gaps.push([S[i] + h.t * L - half, S[i] + h.t * L + half]);
+      }
+    }
+    gaps.sort((p, q) => p[0] - q[0]);
+    const merged = [];
+    for (const g of gaps) { const l = merged[merged.length - 1]; if (l && g[0] <= l[1]) l[1] = Math.max(l[1], g[1]); else merged.push(g.slice()); }
+    const at = (s) => { let i = 0; while (i < pts.length - 2 && S[i + 1] < s) i++; const L = S[i + 1] - S[i] || 1, t = clamp((s - S[i]) / L, 0, 1); return [pts[i][0] + (pts[i + 1][0] - pts[i][0]) * t, pts[i][1] + (pts[i + 1][1] - pts[i][1]) * t]; };
+    const runs = []; let s0 = 0;
+    const emit = (a, b2) => {
+      if (b2 - a < 1.5) return;
+      const run = [at(a)]; for (let i = 0; i < pts.length; i++) if (S[i] > a + 0.05 && S[i] < b2 - 0.05) run.push(pts[i]); run.push(at(b2)); runs.push(run);
+    };
+    for (const g of merged) { emit(s0, Math.min(g[0], tot)); s0 = Math.max(s0, g[1]); }
+    emit(s0, tot);
+    return runs;
   }
   function barrier(b, clipped) {
     if (b.pts.length < 2 || b.kind === 'cliff') return;
     let pts = b.closed ? [...b.pts, b.pts[0]] : b.pts;
-    pts = dens(pts, b.kind === 'fence' ? 12 : 6);
+    pts = dens(pts, 6);
     if (!clipped && (b.kind === 'fence' || b.kind === 'wall')) {
       if (!keepOut) buildKeepOut();
-      let run = [pts[0]];
-      const ok = (i) => !blockedPt(pts[i][0], pts[i][1]) && !blockedPt((pts[i][0] + pts[i + 1][0]) / 2, (pts[i][1] + pts[i + 1][1]) / 2);
-      for (let i = 0; i < pts.length - 1; i++) {
-        if (ok(i) && !blockedPt(pts[i + 1][0], pts[i + 1][1])) run.push(pts[i + 1]);
-        else { if (run.length > 1) barrier({ ...b, pts: run, closed: false }, true); run = [pts[i + 1]]; }
+      const runs = clipAtCrossings(pts);
+      if (b.kind === 'fence') { // stats: data vs drawn length along the rail
+        const S0 = cum(pts); for (let i = 0; i < pts.length - 1; i++) if (nearRail(pts[i])) fenceStats.data += S0[i + 1] - S0[i];
+        for (const run of runs) { const Sr = cum(run); for (let i = 0; i < run.length - 1; i++) if (nearRail(run[i])) fenceStats.drawn += Sr[i + 1] - Sr[i]; }
       }
-      if (run.length > 1) barrier({ ...b, pts: run, closed: false }, true);
+      for (const run of runs) if (run.length > 1) barrier({ ...b, pts: run, closed: false }, true);
       return;
     }
-    const g = pts.map(q => H(q[0], q[1]));
+    const g = pts.map(q => (b.kind === 'fence' || b.kind === 'wall') ? groundY(q[0], q[1]) : H(q[0], q[1]));
     const h = b.height || (b.kind === 'fence' ? 1.8 : b.kind === 'kerb' ? 0.15 : 1.2);
     if (b.kind === 'fence') {
       // one translucent panel (single quad per span) + a post and top rail per span
@@ -810,7 +1047,8 @@ export function build(ctx) {
         pos.push(A[0], yb[i], A[1], B[0], yb[i + 1], B[1], B[0], yt[i + 1], B[1], A[0], yb[i], A[1], B[0], yt[i + 1], B[1], A[0], yt[i], A[1]);
       }
       const gg = new THREE.BufferGeometry(); gg.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); gg.computeVertexNormals(); put('mesh', gg);
-      for (let i = 0; i < pts.length; i += 2) bar('metal', pts[i][0], g[i], pts[i][1], pts[i][0], g[i] + h, pts[i][1], 0.07);
+      for (let i = 0; i < pts.length; i++) bar('metal', pts[i][0], g[i], pts[i][1], pts[i][0], g[i] + h, pts[i][1], 0.07);
+      for (let i = 0; i < pts.length - 1; i++) bar('metal', pts[i][0], g[i] + h, pts[i][1], pts[i + 1][0], g[i + 1] + h, pts[i + 1][1], 0.05);
       polyColliders(colliders, pts, g.map(v => v - 0.2), g.map(v => v + h), 0.12);
     } else if (b.kind === 'kerb') {
       strip('concDark', pts, g.map(v => v - 0.05), g.map(v => v + h), 0.12);

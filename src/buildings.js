@@ -47,8 +47,11 @@ export function build(ctx) {
     }
   }
 
-  for (const b of data.buildings) {
-    const base = terrain ? terrain.minUnder(b.outer) : 0;
+  for (const b0 of data.buildings) {
+    // split buildings (data "split" override, e.g. P18 over the O-Train): parts share the original footprint's base, and
+    // the span over the corridor gets an absolute underside (soffitY) expressed as minHeight
+    const base = terrain ? terrain.minUnder(b0.baseRing || b0.outer) : 0;
+    const b = b0.soffitY != null ? { ...b0, minHeight: Math.max(0, b0.soffitY - base) } : b0;
     const slope = terrain ? terrain.maxUnder(b.outer) - base : 0;
     const og = b.openGround && b.openGround.height > 0 ? b.openGround : null;
     if (!og) colliders.addPolygon(b.outer, base + (b.minHeight || 0), base + b.height);

@@ -168,25 +168,79 @@ export function build(ctx) {
       }
     }
   }
-  // Ribbon along a polyline with round-ish joints.
-  function ribbon(key, pts, w, off, color, capStart = true, capEnd = true) {
-    const b = buf(key), hw = w / 2;
-    for (let i = 0; i < pts.length - 1; i++) strip(key, pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1], w, off, color);
-    const n = hw > 4 ? 10 : 5;
-    for (let pi = 0; pi < pts.length; pi++) {
-      const [x, z] = pts[pi];
-      if ((pi === 0 && !capStart) || (pi === pts.length - 1 && !capEnd)) continue;
-      if (cut(key, x, z)) continue;
-      if (pi > 0 && pi < pts.length - 1) { // skip joints that are nearly straight
-        const [px, pz] = pts[pi - 1], [qx, qz] = pts[pi + 1];
-        const c = ((x - px) * (qx - x) + (z - pz) * (qz - z)) / ((Math.hypot(x - px, z - pz) * Math.hypot(qx - x, qz - z)) || 1);
-        if (c > 0.97 && hw < 4) continue;
+  // Continuous ribbon: ONE strip per way with shared vertices at every joint.
+  // sections(): cross-sections along the polyline. Each has a centre (x,z) and a unit-width offset vector (ox,oz) so the
+  // left edge at distance d is P + o*d. Gentle bends are mitred (offset along the bisector, scaled 1/cos(half-angle),
+  // so <= 1.155 below 60 deg); sharper turns get two sections at the joint (one per segment normal) plus a bevel triangle.
+  // Long segments are subdivided every <= step m so each vertex is draped on the terrain.
+  function sections(pts, step) {
+    const P = [pts[0]];
+    for (let i = 1; i < pts.length; i++) if (Math.hypot(pts[i][0] - P[P.length - 1][0], pts[i][1] - P[P.length - 1][1]) > 0.05) P.push(pts[i]);
+    const secs = [], bevels = [];
+    if (P.length < 2) return { secs, bevels };
+    const U = [], N = [];
+    for (let i = 0; i < P.length - 1; i++) {
+      const dx = P[i + 1][0] - P[i][0], dz = P[i + 1][1] - P[i][1], L = Math.hypot(dx, dz);
+      U.push([dx / L, dz / L, L]); N.push([-dz / L, dx / L]);
+    }
+    const sec = (x, z, ox, oz, link) => { secs.push({ x, z, ox, oz, link }); return secs.length - 1; };
+    for (let i = 0; i < P.length - 1; i++) {
+      const [ux, uz, L] = U[i], [nx_, nz_] = N[i];
+      // start of segment i
+      if (i === 0) sec(P[0][0], P[0][1], nx_, nz_, false);
+      else {
+        const [px, pz] = U[i - 1], [mx, mz] = N[i - 1];
+        const cs = px * ux + pz * uz;
+        if (cs < 0.5) { // turn > 60 deg: bevel
+          const a = sec(P[i][0], P[i][1], mx, mz, true), b = sec(P[i][0], P[i][1], nx_, nz_, false);
+          bevels.push([a, b, px * uz - pz * ux]); // sign: >0 turns toward +normal, so the outer side is the right (-o) one
+        } else {
+          let sx = mx + nx_, sz = mz + nz_; const sl = Math.hypot(sx, sz) || 1; sx /= sl; sz /= sl;
+          const k = 1 / Math.max(0.866, sx * nx_ + sz * nz_);
+          sec(P[i][0], P[i][1], sx * k, sz * k, true);
+        }
       }
-      for (let k = 0; k < n; k++) {
-        const a0 = k / n * Math.PI * 2, a1 = (k + 1) / n * Math.PI * 2;
-        tri(b, x, z, x + Math.sin(a1) * hw, z + Math.cos(a1) * hw, x + Math.sin(a0) * hw, z + Math.cos(a0) * hw, off, color);
+      const m = Math.ceil(L / step);
+      for (let j = 1; j < m; j++) sec(P[i][0] + ux * L * j / m, P[i][1] + uz * L * j / m, nx_, nz_, true);
+    }
+    const e = P.length - 1, [nx_, nz_] = N[e - 1];
+    sec(P[e][0], P[e][1], nx_, nz_, true);
+    return { secs, bevels };
+  }
+  function ribbon(key, pts, w, off, color, capStart = true, capEnd = true) {
+    const b = buf(key), hw = w / 2, nc = Math.max(1, Math.ceil(w / 6));
+    const { secs, bevels } = sections(pts, 4);
+    if (secs.length < 2) return;
+    const at = (s, f) => [s.x + s.ox * hw * f, s.z + s.oz * hw * f];
+    for (let i = 1; i < secs.length; i++) {
+      if (!secs[i].link) continue;
+      const s0 = secs[i - 1], s1 = secs[i];
+      if (cut(key, (s0.x + s1.x) / 2, (s0.z + s1.z) / 2)) continue;
+      for (let c = 0; c < nc; c++) {
+        const f0 = -1 + 2 * c / nc, f1 = -1 + 2 * (c + 1) / nc;
+        const p00 = at(s0, f0), p01 = at(s0, f1), p10 = at(s1, f0), p11 = at(s1, f1);
+        tri(b, p00[0], p00[1], p01[0], p01[1], p10[0], p10[1], off, color);
+        tri(b, p10[0], p10[1], p01[0], p01[1], p11[0], p11[1], off, color);
       }
     }
+    for (const [ia, ib, sg] of bevels) {
+      const A = secs[ia], B = secs[ib]; if (cut(key, A.x, A.z)) continue;
+      const f = sg > 0 ? -1 : 1, pa = at(A, f), pb = at(B, f);
+      tri(b, A.x, A.z, pa[0], pa[1], pb[0], pb[1], off, color);
+    }
+    // round caps (fan on the end section's edge vertices)
+    const n = hw > 4 ? 8 : 4;
+    const cap = (s, dir) => {
+      if (cut(key, s.x, s.z)) return;
+      const nlen = Math.hypot(s.ox, s.oz) || 1, nx_ = s.ox / nlen, nz_ = s.oz / nlen, tx = nz_ * dir, tz = -nx_ * dir;
+      let px = s.x + nx_ * hw, pz = s.z + nz_ * hw;
+      for (let k = 1; k <= n; k++) {
+        const a = k / n * Math.PI, qx = s.x + (nx_ * Math.cos(a) + tx * Math.sin(a)) * hw, qz = s.z + (nz_ * Math.cos(a) + tz * Math.sin(a)) * hw;
+        tri(b, s.x, s.z, px, pz, qx, qz, off, color); px = qx; pz = qz;
+      }
+    };
+    if (capStart) cap(secs[0], -1);
+    if (capEnd) { cap(secs[secs.length - 1], 1); }
   }
   function dashed(key, pts, w, off, color, dash = 3, gap = 6) {
     let carry = 0, on = true;
@@ -521,31 +575,28 @@ float vn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
     for (const r of data.roads) {
       if (!isCar(r)) continue;
       const hw = effHW(r);
-      for (let i = 0; i < r.pts.length - 1; i++) {
-        const [ax, az] = r.pts[i], [bx, bz] = r.pts[i + 1], L = Math.hypot(bx - ax, bz - az); if (L < 0.5) continue;
-        const ux = (bx - ax) / L, uz = (bz - az) / L, np = Math.ceil(L / 3);
-        if (ax < B.minX - 40 || ax > B.maxX + 40 || az < B.minZ - 40 || az > B.maxZ + 40) continue;
-        for (const side of [-1, 1]) {
-          const nx_ = -uz * side, nz_ = ux * side;
-          const keep = [];
-          for (let k = 0; k < np; k++) {
-            const t0 = k / np * L, t1 = (k + 1) / np * L, tm = (t0 + t1) / 2;
-            const mx = ax + ux * tm + nx_ * (hw + KW / 2), mz = az + uz * tm + nz_ * (hw + KW / 2);
-            keep.push(!(gHit(gAll, mx, mz, r.id, 0.3) || gHit(gPath, mx, mz, -1, 1.0) || nearCross(mx, mz) || (r.kind === 'service' && inParking(mx, mz))));
-          }
-          // merge runs of kept 3 m pieces into quads of up to 9 m (roads are graded, so profiles are near-linear)
-          for (let k = 0; k < np;) {
-            if (!keep[k]) { k++; continue; }
-            let e = k; while (e + 1 < np && keep[e + 1] && e + 1 - k < 3) e++;
-            const t0 = k / np * L, t1 = (e + 1) / np * L;
-            const P = (t, o) => { const x = ax + ux * t + nx_ * o, z = az + uz * t + nz_ * o; return [x, z, H(x, z)]; };
-            const i0 = P(t0, hw), i1 = P(t1, hw), o0 = P(t0, hw + KW), o1 = P(t1, hw + KW);
-            const top = q => [q[0], q[2] + KH, q[1]], bot = q => [q[0], q[2] + 0.09, q[1]];
-            quad(top(i0), top(i1), top(o1), top(o0), [0, 1, 0]);
-            quad(bot(i0), bot(i1), top(i1), top(i0), [-nx_, 0, -nz_]);
-            k = e + 1;
-          }
+      if (r.pts[0][0] < B.minX - 40 || r.pts[0][0] > B.maxX + 40 || r.pts[0][1] < B.minZ - 40 || r.pts[0][1] > B.maxZ + 40) continue;
+      // same mitred sections as the carriageway ribbon, so kerbs follow the strip edge with no gaps
+      const { secs, bevels } = sections(r.pts, 6);
+      const kt = (s, d, side, y) => { const x = s.x + s.ox * d * side, z = s.z + s.oz * d * side; return [x, H(x, z) + y, z]; };
+      const keepAt = (x, z) => !(gHit(gAll, x, z, r.id, 0.3) || gHit(gPath, x, z, -1, 1.0) || nearCross(x, z) || (r.kind === 'service' && inParking(x, z)));
+      for (const side of [-1, 1]) {
+        for (let i = 1; i < secs.length; i++) {
+          if (!secs[i].link) continue;
+          const s0 = secs[i - 1], s1 = secs[i];
+          const mx = (s0.x + s1.x) / 2 + (s0.ox + s1.ox) / 2 * side * (hw + KW / 2), mz = (s0.z + s1.z) / 2 + (s0.oz + s1.oz) / 2 * side * (hw + KW / 2);
+          if (!keepAt(mx, mz)) continue;
+          const i0 = kt(s0, hw, side, KH), o0 = kt(s0, hw + KW, side, KH), i1 = kt(s1, hw, side, KH), o1 = kt(s1, hw + KW, side, KH);
+          const nl = Math.hypot(s0.ox + s1.ox, s0.oz + s1.oz) || 1, fn = [-(s0.ox + s1.ox) / nl * side, 0, -(s0.oz + s1.oz) / nl * side];
+          quad(i0, i1, o1, o0, [0, 1, 0]);
+          quad(kt(s0, hw, side, 0.09), kt(s1, hw, side, 0.09), i1, i0, fn);
         }
+      }
+      for (const [ia, ib, sg] of bevels) { // kerb bevel on the outer side of a sharp turn
+        const side = sg > 0 ? -1 : 1, A = secs[ia], Bs = secs[ib];
+        const mx = A.x + (A.ox + Bs.ox) / 2 * side * (hw + KW / 2), mz = A.z + (A.oz + Bs.oz) / 2 * side * (hw + KW / 2);
+        if (!keepAt(mx, mz)) continue;
+        quad(kt(A, hw, side, KH), kt(A, hw + KW, side, KH), kt(Bs, hw + KW, side, KH), kt(Bs, hw, side, KH), [0, 1, 0]);
       }
     }
     if (kb.pos.length) {

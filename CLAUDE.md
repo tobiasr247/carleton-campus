@@ -23,7 +23,8 @@ python -I tools/ottawa_lod1.py     # (only if re-downloaded) City of Ottawa LOD1
 python -I tools/build_data.py      # osm_raw.json + overrides.json + ottawa_lod1.json -> data/campus.json
 python -I tools/serve.py            # no-cache dev server, then open http://localhost:8173
 ```
-Debug URL params: `?fly` (noclip flight), `?at=x,z` (spawn position), `?pitch=deg` / `?look=down` (start pitch), `?shot=name` (named camera, see main.js),
+Debug URL params: `?at=x,z` (spawn position), `?pitch=deg` / `?look=down` (start pitch), `?shot=name` (named camera, see main.js),
+Agent team: `.claude/agents/` + `docs/team/` (regenerate with `python -I tools/make_team.py`). Buildings may carry `baseRing`/`soffitY` (data `split` override, e.g. P18 over the O-Train).
 `?shot=custom&cam=x,y,z,lx,ly,lz` (any viewpoint; a red banner means the camera is inside a building — move it). Screenshot: `bash tools/shot.sh <shot> [extraQuery] [out.png]` (serialised, 120 s timeout, max 2 per agent per wave).
 Building fields also include `material`, `colour`, `roofColour`, `windows`, `layer`, `heightSrc` and `campus` (bool).
 Buildings: base = `terrain.minUnder(outer)` (sink walls ~1 m below to hide gaps on slopes), top = base + height,

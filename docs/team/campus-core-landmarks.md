@@ -1,0 +1,14 @@
+# A6 · campus-core-landmarks
+
+Dunton Tower, MacOdrum Library and the main quad. Owns: src/landmarks/core.js. Agent definition: `.claude/agents/campus-core-landmarks.md` (Sonnet, managed by Opus).
+
+## Evaluation history
+| Run | Grade | Notes |
+|---|---|---|
+| r3 | B | Dunton glass too dark; library features missing; stalled |
+| r3w3 | A- | 2 photos per colour, camera from data, finished features |
+| r4 | A- | Quad steps up to the library plaza; used a wordmark-like serif sign |
+
+## Lessons (carried into every brief)
+- Use 2+ photos before setting a colour.
+- No Carleton logo or wordmark-style lettering; plain sans-serif signs only.

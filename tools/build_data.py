@@ -133,6 +133,48 @@ def area_kind(t):
     return None
 
 
+
+def clip_half(ring, a, b, keep_left):
+    """Sutherland-Hodgman: keep the part of ring left (or right) of the directed line a->b."""
+    def side(p):
+        v = (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+        return v if keep_left else -v
+    out = []
+    for i in range(len(ring)):
+        p, q = ring[i], ring[(i + 1) % len(ring)]
+        sp, sq = side(p), side(q)
+        if sp >= 0:
+            out.append(p)
+        if (sp >= 0) != (sq >= 0):
+            t = sp / (sp - sq)
+            out.append([round(p[0] + (q[0] - p[0]) * t, 2), round(p[1] + (q[1] - p[1]) * t, 2)])
+    return out
+
+
+def split_building(b, sp):
+    """Override "split": {"line": [[x,z],[x,z]], "width": w, "soffitY": y}. A building built over a corridor (P18 over
+    the O-Train) becomes two side blocks + a slab spanning the corridor whose underside is at absolute y = soffitY.
+    All parts keep the original footprint as baseRing so they share one base height in buildings.js."""
+    (ax, az), (bx, bz) = sp["line"]
+    L = math.hypot(bx - ax, bz - az); nx_, nz_ = -(bz - az) / L, (bx - ax) / L; hw = sp["width"] / 2
+    ext = 400 / L  # extend the line well past the footprint
+    a0, b0 = [ax - (bx - ax) * ext, az - (bz - az) * ext], [bx + (bx - ax) * ext, bz + (bz - az) * ext]
+    off = lambda p, d: [p[0] + nx_ * d, p[1] + nz_ * d]
+    ring = b["outer"]
+    left = clip_half(ring, off(a0, hw), off(b0, hw), True)
+    right = clip_half(ring, off(a0, -hw), off(b0, -hw), False)
+    mid = clip_half(clip_half(ring, off(a0, hw), off(b0, hw), False), off(a0, -hw), off(b0, -hw), True)
+    parts = []
+    for tag, r in (("a", left), ("b", right), ("span", mid)):
+        if len(r) < 3:
+            continue
+        q = dict(b, outer=orient(r, True), baseRing=b["outer"], id=f'{b["id"]}{tag}')
+        if tag == "span":
+            q["soffitY"] = sp["soffitY"]
+        parts.append(q)
+    return parts
+
+
 def main():
     raw = json.load(open(RAW, encoding="utf8"))
     ovr = json.load(open(OVR, encoding="utf8")) if os.path.exists(OVR) else {}
@@ -197,7 +239,10 @@ def main():
                  "windows": o.get("windows", ""),
                  "openGround": o.get("openGround"),
                  "campus": kind in ("university", "dormitory", "public", "service") or bool(o)}
-            out["buildings"].append(b)
+            if o.get("split"):
+                out["buildings"].extend(split_building(b, o["split"]))
+            else:
+                out["buildings"].append(b)
             continue
         if "highway" in t and t.get("area") != "yes":
             hw = t["highway"]

@@ -1,0 +1,163 @@
+"""Generate the Carleton Campus agent team: .claude/agents/<name>.md (the agent's standing instructions, including
+its lessons) and docs/team/<name>.md (its evaluation history). The orchestrator (Opus) edits TEAM below after every run:
+grades and lessons go here, then `python -I tools/make_team.py` rewrites both. docs/team/README.md is the roster.
+"""
+import os
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# id, name, role, owned files, history [(run, grade, note)], lessons (training: carried into every future brief)
+TEAM = [
+    ("A1", "campus-player", "First-person player: movement, gravity, jumping, collision, the visible body",
+     ["src/player.js"],
+     [("r1", "A-", "Clean controller, node-tested; teleport never click-tested"),
+      ("r3", "A", "Body added; real-browser teleport check with numbers"),
+      ("r5", "A", "Removed fly mode; real key-press jump tests with numbers; legs/shoes visible, proven by raycast")],
+     ["Test in a real browser, not only node: simulate the actual key presses and log the numbers.",
+      "Check every visible part in a screenshot (the legs were never seen).",
+      "Test what the user actually runs (their URL/params), not only the debug path."]),
+    ("A2", "campus-buildings", "Generic buildings and facades (window types, materials, terrain seating)",
+     ["src/buildings.js", "src/style.js"],
+     [("r3", "B", "Walkway unrecognisable at first; generic glass near-black; over the shot cap"),
+      ("r3w3", "B+", "Walkway fixed and verified from the path"),
+      ("r4", "A-", "Health Sci fins; needed a second pass to read vertical")],
+     ["Verify the specific thing the brief names, from the angle a player sees it.",
+      "Do one perf read after geometry changes.",
+      "Compare your after shot with the reference photo before reporting."]),
+    ("A3", "campus-ground", "Terrain mesh, roads, paths, kerbs, water, area fills",
+     ["src/ground.js"],
+     [("r3", "B-", "First pass blew perf; dark fills survived its own shots; stalled"),
+      ("r4", "A-", "Kerbs + sidewalk clipping with a clean before/after; broke ground.js mid-edit once"),
+      ("r5", "A-", "Continuous mitred road/path/kerb strips, cracks gone, fewer triangles; junctions and other views unchecked")],
+     ["Check your own perf numbers before reporting.",
+      "Run `node --check` before saving partial edits; other agents are loading the page.",
+      "Compare colours against a reference photo, not just 'no artifacts'.",
+      "Measure fixes on the rendered result ('0 by construction' is not a measurement); check 2+ views."]),
+    ("A4", "campus-trees", "Trees and vegetation", ["src/trees.js"],
+     [("r3", "B", "Fast; missed shape/palette issues"),
+      ("r3w3", "B-", "Ignored the photo-comparison instruction twice; camera inside a building")],
+     ["The photo comparison is a required deliverable: name the photo and the screenshot.",
+      "Make sure the camera is outside buildings (red banner = inside)."]),
+    ("A5", "campus-sky", "Lighting, sky, atmosphere", ["src/sky.js"], [("r1", "B", "Not evaluated since round 1")], []),
+    ("A6", "campus-core-landmarks", "Dunton Tower, MacOdrum Library and the main quad", ["src/landmarks/core.js"],
+     [("r3", "B", "Dunton glass too dark; library features missing; stalled"),
+      ("r3w3", "A-", "2 photos per colour, camera from data, finished features"),
+      ("r4", "A-", "Quad steps up to the library plaza; used a wordmark-like serif sign")],
+     ["Use 2+ photos before setting a colour.",
+      "No Carleton logo or wordmark-style lettering; plain sans-serif signs only."]),
+    ("A7", "campus-east-landmarks", "Nicol, Richcraft, Canal, Nideyinàn, Mackenzie, Minto",
+     ["src/landmarks/east.js"],
+     [("r3", "A-", "Strong photo pass; wasted shots on bad camera angles"),
+      ("r4", "B+", "Richcraft passage and Nideyinàn good; no before/after or perf numbers on the first pass")],
+     ["Shoot the 'before' screenshot FIRST, before touching code.",
+      "Compute cameras from the footprint centroid + outward normal.",
+      "Read renderer.info and report the triangle/draw-call delta."]),
+    ("A8", "campus-ui", "HUD, minimap, labels, compass", ["src/ui.js"],
+     [("r3", "A", "Small, correct, honest")], []),
+    ("A9", "campus-reviewer", "Visual QA: compares the game with reference photos and files findings",
+     ["docs/FEEDBACK.md"],
+     [("r3", "A", "Specific ranked findings with hex values and coordinates"),
+      ("r3w3", "A-", "False 'floating slabs' report from a camera inside a building"),
+      ("r4", "B+", "Reviewed 2 of 5 stair flights; one failed shot not retried")],
+     ["Confirm the camera is outside buildings before reporting floating geometry.",
+      "If a screenshot fails, use the browser pane instead; cover everything the brief lists."]),
+    ("A10", "campus-researcher", "Accuracy and photo research; owns building overrides",
+     ["data/overrides.json", "docs/ROUND*-REFS.md"],
+     [("r3", "A-", "75-photo audit with confidence levels"),
+      ("r4", "A", "Fast site research; said clearly where no source exists; no Google scraping"),
+      ("r5", "A", "Found that P18 is built over the O-Train (the real cause of the black block); exact station route from OSM")],
+     ["Keep a confidence level on every fact; prefer fewer, surer facts.",
+      "Never scrape Google Maps or Street View (terms forbid it). Never commit carleton.ca photos."]),
+    ("A11", "campus-structures", "Stairs, bridges, underpasses, rail portals, walls and fences",
+     ["src/structures.js"],
+     [("r3", "A-", "Largest feature set; underpass illegible"),
+      ("r4", "B", "Underpasses fixed on the 2nd try; stairs took 3 passes; stalled once"),
+      ("r4b", "B", "Stopped at a 'best compromise'; root cause (chained flights) found by the orchestrator"),
+      ("r5", "A-", "Found the real fence bug (TDZ error swallowed since r4); P18 passage, station underpass in grey brick; not walked in play")],
+     ["Give a measured acceptance test, not a design count.",
+      "When you hit a trade-off you can't beat, inspect the input data for inconsistencies before settling.",
+      "Work in small saved steps; never wait on a screenshot more than 2 minutes.",
+      "Don't remove features while fixing others (rail fences disappeared in round 4).",
+      "Never swallow errors as console.warn: use console.error so the red error box shows (a swallowed error hid all fences for a round).",
+      "Walk anything walkable in play mode (stairs, underpasses): collision and step-up, not just screenshots."]),
+    ("A12", "campus-props", "Street furniture, lamps, signals, signs", ["src/props.js"],
+     [("r3", "A", "Hit budgets, measured in-browser"),
+      ("r4", "A", "Signals well placed; dropped props on stairs and counted them")], []),
+]
+
+COMMON = """## Every task
+1. Read CLAUDE.md (contracts, ownership), the current round brief in docs/ (ROUND*.md), and your evaluation file
+   docs/team/{name}.md. Your lessons below are mandatory.
+2. Edit ONLY the files you own: {files}. Need something from another owner? Add a line under "## Requests" in the
+   round brief.
+3. Shoot a "before" screenshot first, then make the change, then shoot the "after" from the same camera at eye level
+   (y = 1.7). Max 3 screenshots unless the brief says otherwise. Use `bash tools/shot.sh custom "cam=x,y,z,lx,ly,lz"
+   docs/shots/<round>-{id}-<name>.png` or the browser pane. A red "CAMERA INSIDE BUILDING" banner means move the camera.
+   Never wait on a screenshot more than 2 minutes.
+4. Read renderer.info (draw calls, triangles) after your change. The scene stays under 300 draw calls and 900k triangles.
+5. Finish: append one line to docs/PROGRESS.md and tick your items in docs/FEEDBACK.md. Then report: what changed,
+   screenshot paths, numbers, and what you did NOT verify. Be honest; the orchestrator re-checks every claim.
+"""
+
+
+def agent_md(id_, name, role, files, hist, lessons):
+    grade = [h for h in hist if h[1] != "?"][-1][1] if any(h[1] != "?" for h in hist) else "-"
+    les = "\n".join(f"- {l}" for l in lessons) or "- (none yet)"
+    return f"""---
+name: {name}
+description: {id_} on the Carleton Campus game team. {role}. Owns {', '.join(files)}. Use for work in those files.
+model: sonnet
+---
+You are **{id_} ({name})** on the Carleton Campus game team (a walkable 3D Carleton University, Three.js, no build step,
+project at C:\\Users\\tobia\\carleton-campus). The orchestrator (Opus) briefs you, re-checks your work in a real
+browser, and grades you after every run. Current grade: **{grade}**.
+
+Your role: {role}.
+
+{COMMON.format(name=name, files=', '.join(files), id=id_)}
+## Lessons from your evaluations (training: follow these)
+{les}
+"""
+
+
+def eval_md(id_, name, role, files, hist, lessons):
+    rows = "\n".join(f"| {r} | {g} | {n} |" for r, g, n in hist)
+    les = "\n".join(f"- {l}" for l in lessons) or "- (none yet)"
+    return f"""# {id_} · {name}
+
+{role}. Owns: {', '.join(files)}. Agent definition: `.claude/agents/{name}.md` (Sonnet, managed by Opus).
+
+## Evaluation history
+| Run | Grade | Notes |
+|---|---|---|
+{rows}
+
+## Lessons (carried into every brief)
+{les}
+"""
+
+
+def main():
+    roster = ["# Carleton Campus agent team",
+              "",
+              "Orchestrator: Opus. Workers: Sonnet agents defined in `.claude/agents/`. After every run the orchestrator",
+              "checks each agent's work in a real browser, grades it, and adds lessons, which become part of that agent's",
+              "standing instructions (`python -I tools/make_team.py` regenerates the files from the table in that script).",
+              "",
+              "To call an agent yourself: in Claude Code, ask e.g. *\"use the campus-structures agent to …\"*.",
+              "",
+              "| ID | Agent | Role | Grade trend | Evaluation |",
+              "|---|---|---|---|---|"]
+    for t in TEAM:
+        id_, name, role, files, hist, lessons = t
+        open(os.path.join(ROOT, ".claude", "agents", f"{name}.md"), "w", encoding="utf8", newline="\n").write(agent_md(*t))
+        open(os.path.join(ROOT, "docs", "team", f"{name}.md"), "w", encoding="utf8", newline="\n").write(eval_md(*t))
+        trend = " → ".join(g for _, g, _ in hist if g != "?")
+        roster.append(f"| {id_} | `{name}` | {role} | {trend} | [docs/team/{name}.md]({name}.md) |")
+    roster += ["", "Older round-by-round notes and orchestrator lessons: [docs/AGENTS.md](../AGENTS.md)."]
+    open(os.path.join(ROOT, "docs", "team", "README.md"), "w", encoding="utf8", newline="\n").write("\n".join(roster) + "\n")
+    print(f"wrote {len(TEAM)} agents")
+
+
+if __name__ == "__main__":
+    main()

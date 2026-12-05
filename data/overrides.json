@@ -310,7 +310,22 @@
     "material": "concrete",
     "colour": "#cfcfca",
     "roofColour": "#5a5d60",
-    "windows": "deck"
+    "windows": "deck",
+    "split": {
+      "line": [
+        [
+          -60,
+          -333
+        ],
+        [
+          -114,
+          -415
+        ]
+      ],
+      "width": 10,
+      "soffitY": 8.6,
+      "why": "P18 is built over the O-Train (OSM 496131162 tunnel=building_passage, rail y ~3.05): corridor + 5.5 m clear (ROUND5-REFS s2)"
+    }
   },
   "way/290034613": {
     "minHeight": 3.2,

@@ -1,0 +1,19 @@
+# A11 · campus-structures
+
+Stairs, bridges, underpasses, rail portals, walls and fences. Owns: src/structures.js. Agent definition: `.claude/agents/campus-structures.md` (Sonnet, managed by Opus).
+
+## Evaluation history
+| Run | Grade | Notes |
+|---|---|---|
+| r3 | A- | Largest feature set; underpass illegible |
+| r4 | B | Underpasses fixed on the 2nd try; stairs took 3 passes; stalled once |
+| r4b | B | Stopped at a 'best compromise'; root cause (chained flights) found by the orchestrator |
+| r5 | A- | Found the real fence bug (TDZ error swallowed since r4); P18 passage, station underpass in grey brick; not walked in play |
+
+## Lessons (carried into every brief)
+- Give a measured acceptance test, not a design count.
+- When you hit a trade-off you can't beat, inspect the input data for inconsistencies before settling.
+- Work in small saved steps; never wait on a screenshot more than 2 minutes.
+- Don't remove features while fixing others (rail fences disappeared in round 4).
+- Never swallow errors as console.warn: use console.error so the red error box shows (a swallowed error hid all fences for a round).
+- Walk anything walkable in play mode (stairs, underpasses): collision and step-up, not just screenshots.

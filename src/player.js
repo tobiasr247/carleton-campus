@@ -1,6 +1,6 @@
 // A1 — colliders + first-person controller.
 const R = 0.35, EYE = 1.7, CELL = 20, STEP = 0.45, MAX_SLOPE = 1.0; // MAX_SLOPE = rise/run (45 deg)
-const WALK = 4.5, SPRINT = 9, FLY = 30, G = 22, JUMP = 7.2;
+const WALK = 4.5, SPRINT = 9, G = 22, JUMP = 7.2;
 
 export function createColliders() {
   const polys = [], circles = [];
@@ -192,13 +192,14 @@ function createAvatar(THREE, scene) {
   // [w,h,d, cx,cy,cz (relative to pivot), color, pivot key]
   const HIP = [0, 0.9, 0], LEGL = [-0.1, 0.9, 0], LEGR = [0.1, 0.9, 0], ARML = [-0.25, 1.42, 0.04], ARMR = [0.25, 1.42, 0.04];
   const defs = [
-    [0.38, 0.22, 0.22, 0, 0, 0.09, JEANS, HIP, 0],
-    [0.38, 0.52, 0.24, 0, 0.37, 0.09, RED, HIP, 0],
-    [0.15, 0.5, 0.17, 0, -0.25, 0, JEANS, LEGL, 1], [0.15, 0.34, 0.16, 0, -0.67, 0, JEANS, LEGL, 1], [0.17, 0.1, 0.30, 0, -0.84, -0.06, SHOE, LEGL, 1],
-    [0.15, 0.5, 0.17, 0, -0.25, 0, JEANS, LEGR, 2], [0.15, 0.34, 0.16, 0, -0.67, 0, JEANS, LEGR, 2], [0.17, 0.1, 0.30, 0, -0.84, -0.06, SHOE, LEGR, 2],
+    [0.36, 0.22, 0.18, 0, 0, 0.12, JEANS, HIP, 0],
+    [0.38, 0.52, 0.18, 0, 0.37, 0.14, RED, HIP, 0],
+    [0.15, 0.5, 0.17, 0, -0.25, 0, JEANS, LEGL, 1], [0.15, 0.34, 0.16, 0, -0.67, 0, JEANS, LEGL, 1], [0.17, 0.1, 0.28, 0, -0.85, -0.15, SHOE, LEGL, 1],
+    [0.15, 0.5, 0.17, 0, -0.25, 0, JEANS, LEGR, 2], [0.15, 0.34, 0.16, 0, -0.67, 0, JEANS, LEGR, 2], [0.17, 0.1, 0.28, 0, -0.85, -0.15, SHOE, LEGR, 2],
     [0.11, 0.52, 0.12, 0, -0.26, 0, RED, ARML, 3], [0.09, 0.09, 0.09, 0, -0.57, 0, SKIN, ARML, 3],
     [0.11, 0.52, 0.12, 0, -0.26, 0, RED, ARMR, 4], [0.09, 0.09, 0.09, 0, -0.57, 0, SKIN, ARMR, 4],
   ];
+  const LEAN = 0.3; // legs angled forward so the shoes sit ahead of the eye's vertical (seen when looking down)
   const parts = [], pos = [], col = [], idx = [];
   const c = new THREE.Color();
   for (const [w, h, d, cx, cy, cz, color, pv, grp] of defs) {
@@ -219,7 +220,8 @@ function createAvatar(THREE, scene) {
   mesh.raycast = () => {}; mesh.name = 'player-body';
   scene.add(mesh);
   // angles: [hips, legL, legR, armL, armR] about x (positive swings forward)
-  function pose(x, y, z, yaw, ang) {
+  function pose(x, y, z, yaw, ang0) {
+    const ang = ang0.slice(); ang[1] += LEAN; ang[2] += LEAN;
     const cy = Math.cos(yaw), sy = Math.sin(yaw);
     for (const p of parts) {
       const ca = Math.cos(ang[p.grp]), sa = Math.sin(ang[p.grp]);
@@ -242,13 +244,12 @@ export function build(ctx) {
   const world = createWorld(colliders);
   const ground = createGround(ctx.terrain, ctx.floors);
   const gTerr = (x, z) => ground.terrainAt(x, z);
-  const fly = params.has('fly');
   const pos = camera.position;
-  let yaw = 0, pitch = 0, vy = 0, onGround = true, bob = 0, feet = 0, stepOff = 0;
+  let jumpBase = 0, yaw = 0, pitch = 0, vy = 0, onGround = true, bob = 0, feet = 0, stepOff = 0;
   const vel = { x: 0, z: 0 };
   if (params.get('look') === 'down') pitch = -1.1;           // debug: look at own body
   if (params.has('pitch')) pitch = Math.max(-1.5, Math.min(1.5, (Number(params.get('pitch')) || 0) * Math.PI / 180));
-  const avatar = fly ? null : createAvatar(THREE, ctx.scene);
+  const avatar = createAvatar(THREE, ctx.scene);
   let phase = 0, swing = 0, tuck = 0;
   const keys = {};
 
@@ -266,6 +267,8 @@ export function build(ctx) {
   ctx.player = {
     position: pos,
     get yaw() { return yaw; },
+    get feet() { return feet; },
+    get onGround() { return onGround; },
     teleport(x, z, y = yaw) {
       const f = findFree(world, x, z, gTerr);
       place(f.x, f.z); vel.x = vel.z = 0; yaw = y;
@@ -289,7 +292,7 @@ export function build(ctx) {
   document.addEventListener('pointerlockerror', () => { /* stay playing: drag-to-look fallback */ });
   setPlaying(false);
 
-  const CODES = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ShiftLeft', 'ShiftRight', 'Space', 'KeyC']);
+  const CODES = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ShiftLeft', 'ShiftRight', 'Space']);
   const inField = e => /^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName || '') || e.target?.isContentEditable;
   addEventListener('keydown', e => {
     if (inField(e)) return;
@@ -320,7 +323,7 @@ export function build(ctx) {
     const s = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0);
     yaw -= ((keys.ArrowRight ? 1 : 0) - (keys.ArrowLeft ? 1 : 0)) * 1.8 * dt;
     const sprint = keys.ShiftLeft || keys.ShiftRight;
-    const speed = fly ? FLY : sprint ? SPRINT : WALK;
+    const speed = sprint ? SPRINT : WALK;
     let wx = -Math.sin(yaw) * f + Math.cos(yaw) * s, wz = -Math.cos(yaw) * f - Math.sin(yaw) * s;
     const wl = Math.hypot(wx, wz); if (wl > 1) { wx /= wl; wz /= wl; }
     const tx = wx * speed, tz = wz * speed;
@@ -328,17 +331,13 @@ export function build(ctx) {
     vel.x += (tx - vel.x) * k; vel.z += (tz - vel.z) * k;
 
     const hs = Math.hypot(vel.x, vel.z);
+    // floors are picked from the feet height the player left the ground at, never from a jump-raised height
+    const refFeet = () => onGround ? feet : Math.min(feet, jumpBase);
 
-    if (fly) {
-      feet += ((keys.Space ? 1 : 0) - (keys.KeyC ? 1 : 0)) * FLY * dt;
-      pos.x += vel.x * dt; pos.z += vel.z * dt;
-      const fmin = gTerr(pos.x, pos.z) - EYE + 0.5;
-      if (feet < fmin) feet = fmin;
-      pos.y = feet + EYE; bob = 0; stepOff = 0;
-    } else {
+    {
       // horizontal move, per axis so blocked/too-steep directions slide
       const passable = (x0, z0, x1, z1) => {
-        const gN = ground.groundAt(x1, z1, feet);
+        const gN = ground.groundAt(x1, z1, refFeet());
         if (gN > feet + STEP) return false;                       // wall-like rise
         if (onGround) {                                           // terrain steeper than ~45 deg: no climbing
           const tN = gTerr(x1, z1);
@@ -352,11 +351,11 @@ export function build(ctx) {
       world.resolve(pos, feet);
 
       // vertical
-      const g = ground.groundAt(pos.x, pos.z, feet);
+      const g = ground.groundAt(pos.x, pos.z, refFeet());
       const prev = feet, wasGround = onGround;
-      if (keys.Space && onGround) { vy = JUMP; onGround = false; }
+      if (keys.Space && onGround) { vy = JUMP; onGround = false; jumpBase = feet; }
       if (onGround) {
-        if (feet - g <= 0.5 + hs * dt * 1.5) feet = g; else { onGround = false; vy = 0; } // snap down slopes/steps; else fall
+        if (feet - g <= 0.5 + hs * dt * 1.5) feet = g; else { onGround = false; vy = 0; jumpBase = feet; } // snap down slopes/steps; else fall
       }
       if (!onGround) {
         vy -= G * dt;
@@ -381,7 +380,7 @@ export function build(ctx) {
       avatar.pose(pos.x, feet, pos.z, yaw, [0, l - tuck * 0.7, -l - tuck * 0.35, -l * 0.8, l * 0.8]);
     }
     if (dbg && ++dbgN === 5) { const T = ctx.terrain; const r = { at: [pos.x, pos.z], eyeMinusGround: pos.y - T.heightAt(pos.x, pos.z) }; ctx.player.teleport(-299, 457); r.tp = { x: pos.x, z: pos.z, eyeMinusGround: pos.y - T.heightAt(pos.x, pos.z), ground: T.heightAt(pos.x, pos.z) }; document.title = 'DBG ' + JSON.stringify(r); console.log(document.title); const d = document.createElement('div'); d.style.cssText = 'position:fixed;left:8px;top:60px;z-index:99;background:#000;color:#0f0;font:16px monospace;padding:6px'; d.textContent = document.title; document.body.appendChild(d); }
-    const bobY = !fly && onGround ? Math.sin(bob * 2.2) * 0.035 * Math.min(1, hs / WALK) : 0;
+    const bobY = onGround ? Math.sin(bob * 2.2) * 0.035 * Math.min(1, hs / WALK) : 0;
     camera.rotation.set(pitch, yaw, 0, 'YXZ');
     pos.y += bobY;
   });
