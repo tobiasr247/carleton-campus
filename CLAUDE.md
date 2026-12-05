@@ -32,6 +32,10 @@ New data (round 3): `roads[]` also have `incline`, `steps` (step_count), `covere
 `rail[]` has `layer`, `bridge`, `tunnel`; `barriers[]` {kind: fence|wall|retaining_wall|kerb|cliff, pts, closed, height};
 `areas[]` kinds `mm_bridge|mm_planter|mm_quay|mm_ventilation_shaft`; `points` {bench, lamp, bin, bike, picnic, water,
 crossing, bollard, gate: [[x,z]..], entrance: [[x,z,kind,name]..]}.
+Round 4 (user walk-through): main.js grades every vehicle road and the rail with `terrain.gradeRoad(pts, width)` (level
+across, smoothed along) BEFORE module prepare; `points` also has `signal`, `pedsignal`, `stop`. Stairs (structures.js)
+carve 0.5 m below their pitch and are solid stepped masses with cheek walls; never carve to exactly the stair surface.
+Signs/lettering: plain sans-serif only, never Carleton logo or wordmark-style serif lettering. Scorecard: docs/AGENTS.md.
 
 ## Coordinates & data (data/campus.json)
 - Metres. x = east, z = south (north is -z), y = up. Origin lat 45.3860 lon -75.6960.

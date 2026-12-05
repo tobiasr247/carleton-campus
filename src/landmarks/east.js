@@ -55,6 +55,7 @@ const plain = (hex, rough = 0.9, metal = 0) => {
   return matCache.get(key);
 };
 
+const dbl = (hex) => new THREE.MeshStandardMaterial({ color: hex, roughness: 0.95, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
 // facade types: bay width (m) and material
 const F = {
   // glass curtain wall: full-width panes, dark spandrel at floor bottom
@@ -90,7 +91,11 @@ const F = {
   // Mackenzie: iron-spot brick, wide concrete slab edges, narrow inset vertical windows
   mackBrick: { bay: 2.6, m: () => mat({ wall: '#8c4a3c', brick: 1, mortar: 'rgba(0,0,0,0.18)', win: [0.4, 0.1, 0.6, 0.8], glass: '#8fb2c0', glass2: '#6f94a2', frame: '#3c3a3a', band: '#e4e0d6', bandH: 18 }, 0.9) },
   // Nideyinan: brown brick with board-formed concrete columns
-  uniBrick: { bay: 3.6, m: () => mat({ wall: '#76584a', brick: 1, mortar: 'rgba(0,0,0,0.18)', win: [0.2, 0.25, 0.8, 0.76], glass: '#8fb2c0', glass2: '#6f94a2', frame: '#a6a299', mull: 2, pier: '#b0ab9f', pierW: 12, band: '#b0ab9f' }, 0.9) },
+  // dark iron-spot brick, deep ribbon windows under concrete spandrels, board-formed concrete piers (photos: UniversityCentre_Carleton_2019, nideyinan-800x600-1)
+  uniBrick: { bay: 3.6, m: () => mat({ wall: '#5e4a45', brick: 1, mortar: 'rgba(0,0,0,0.2)', win: [0.0, 0.3, 1.0, 0.62], glass: '#46525a', glass2: '#2f3a41', frame: '#2a2a2a', mull: 4, pier: '#9d998f', pierW: 8, band: '#a8a499', bandH: 7 }, 0.9) },
+  // 2000s additions: pale grey block with tall glazed stair bays
+  uniBlock: { bay: 3.0, m: () => mat({ wall: '#9ea2a2', brick: 1, mortar: 'rgba(0,0,0,0.1)', win: [0.35, 0.3, 0.65, 0.7], glass: '#6f8794', glass2: '#4f6674', frame: '#d7dadb' }, 0.85) },
+  uniGlass: { bay: 2.0, m: () => mat({ wall: '#7f939e', win: [0.03, 0.02, 0.97, 0.98], glass: '#9dbccb', glass2: '#6f93a6', mull: 1, frame: '#c8d0d4' }, 0.25, 0.2) },
   plainBrick: { bay: 4, m: () => mat({ wall: '#8a4b3a', brick: 1, win: [0.46, 0.4, 0.54, 0.46], glass: '#8a4b3a', frame: null }) },
 };
 
@@ -125,29 +130,60 @@ function buildBuilding(b, spec, gbucket, env) {
   const H = b.height, fh = H / levels;
   const edges = ring.map((p, i) => { const q = ring[(i + 1) % ring.length]; const dx = q[0] - p[0], dz = q[1] - p[1]; return { i, p, q, len: Math.hypot(dx, dz), dx, dz }; });
   const longest = [...edges].sort((a, b) => b.len - a.len);
-  const ctx2 = { ring, edges, longest, H, fh, levels, ccw };
+  const ctx2 = { ring, edges, longest, H, fh, levels, ccw, terrain, base };
+  // optional passage (e.g. Richcraft building_passage): corridor frame in local (u along, v across) coordinates
+  const PS = spec.passage;
+  let pf = null;
+  if (PS) {
+    const [ax, az] = PS.a, [bx, bz] = PS.b, L = Math.hypot(bx - ax, bz - az), ux = (bx - ax) / L, uz = (bz - az) / L;
+    pf = { ax, az, L, ux, uz, nx: -uz, nz: ux, half: PS.half, yP: PS.yP ?? base, soffit: (PS.yP ?? base) - base + PS.clear };
+    ctx2.pass = pf;
+  }
+  const uv = (pt) => [(pt[0] - pf.ax) * pf.ux + (pt[1] - pf.az) * pf.uz, (pt[0] - pf.ax) * pf.nx + (pt[1] - pf.az) * pf.nz];
   for (const e of edges) {
     if (e.len < 0.3) continue;
-    const sel = spec.facade(e, ctx2);
-    const upKey = typeof sel === 'string' ? sel : sel.up, gfKey = typeof sel === 'string' ? (spec.gf || upKey) : (sel.gf || upKey);
-    const flip = !ccw ? false : true; // see note: orientation determined empirically below
-    const gfOnly = levels <= 1;
-    if (e.len < 2.5) { addTo(bucket, 'plain:' + (spec.wall || '#b4b0a6'), wallQuad(e.p, e.q, 0, H, 1, 0, 1, flip)); continue; }
-    const gfCount = gfOnly ? levels : 1;
-    const fu = F[upKey], fg = F[gfKey];
-    // snap bay count so panes align to the edge
-    const nu = Math.max(1, Math.round(e.len / fu.bay)), ng = Math.max(1, Math.round(e.len / fg.bay));
-    const topKey = typeof sel === 'string' ? null : sel.top;
-    const lowN = Math.min(spec.lowFloors ?? 1, levels), topN = topKey && levels > lowN + 1 ? 1 : 0, midN = levels - lowN - topN;
-    // plinth/skirt: concrete from ~1 m below base down to the lowest ground along this edge (visible on the downhill side)
-    let gmin = base;
-    for (let k = 0; k <= 6; k++) { const t = k / 6, px = e.p[0] + e.dx * t, pz = e.p[1] + e.dz * t; const o = outward(e, ctx2, t, 0.6); gmin = Math.min(gmin, terrain.heightAt(px, pz), terrain.heightAt(o.x, o.z)); }
-    const skirtBot = Math.min(-1, gmin - base - 0.3);
-    addTo(bucket, 'plinth', wallQuad(e.p, e.q, skirtBot, 0.0, 1, 0, 1, flip));
-    addTo(bucket, 'f:' + gfKey, wallQuad(e.p, e.q, 0, lowN * fh, ng, 0, lowN, flip));
-    if (midN > 0) addTo(bucket, 'f:' + upKey, wallQuad(e.p, e.q, lowN * fh, (lowN + midN) * fh, nu, 0, midN, flip));
-    if (topN) addTo(bucket, 'f:' + topKey, wallQuad(e.p, e.q, (levels - 1) * fh, H, Math.max(1, Math.round(e.len / F[topKey].bay)), 0, 1, flip));
+    // split the edge where it crosses the corridor
+    let segs = [[0, 1, false]];
+    if (pf) {
+      const [u0, v0] = uv(e.p), [u1, v1] = uv(e.q);
+      let t0 = 0, t1 = 1;
+      const clip = (c0, c1, lo, hi) => { // restrict t so lo <= c0+(c1-c0)t <= hi
+        const d = c1 - c0;
+        if (Math.abs(d) < 1e-9) { if (c0 < lo || c0 > hi) { t0 = 1; t1 = 0; } return; }
+        let ta = (lo - c0) / d, tb = (hi - c0) / d; if (ta > tb) [ta, tb] = [tb, ta];
+        t0 = Math.max(t0, ta); t1 = Math.min(t1, tb);
+      };
+      clip(v0, v1, -pf.half, pf.half); clip(u0, u1, -3, pf.L + 3);
+      if (t1 - t0 > 0.02 && (t1 - t0) * e.len > 0.5) segs = [[0, t0, false], [t0, t1, true], [t1, 1, false]];
+    }
+    for (const [ta, tb, cut] of segs) {
+      const len = e.len * (tb - ta); if (len < 0.05) continue;
+      const se = { i: e.i, p: [e.p[0] + e.dx * ta, e.p[1] + e.dz * ta], q: [e.p[0] + e.dx * tb, e.p[1] + e.dz * tb], dx: e.dx * (tb - ta), dz: e.dz * (tb - ta), len };
+      const sel = spec.facade(e, ctx2);
+      const upKey = typeof sel === 'string' ? sel : sel.up, gfKey = typeof sel === 'string' ? (spec.gf || upKey) : (sel.gf || upKey);
+      const flip = !ccw ? false : true;
+      if (len < 2.5 && !cut) { addTo(bucket, 'plain:' + (spec.wall || '#b4b0a6'), wallQuad(se.p, se.q, 0, H, 1, 0, 1, flip)); continue; }
+      const fu = F[upKey], fg = F[gfKey];
+      const nu = Math.max(1, Math.round(len / fu.bay)), ng = Math.max(1, Math.round(len / fg.bay));
+      const topKey = typeof sel === 'string' ? null : sel.top;
+      const lowN = Math.min(spec.lowFloors ?? 1, levels), topN = topKey && levels > lowN + 1 ? 1 : 0, midN = levels - lowN - topN;
+      if (!cut) {
+        // plinth/skirt: from ~1 m below base down to the lowest ground along this edge (shows on the downhill side)
+        let gmin = base;
+        for (let k = 0; k <= 6; k++) { const t = k / 6, px = se.p[0] + se.dx * t, pz = se.p[1] + se.dz * t; const o = outward(se, ctx2, t, 0.6); gmin = Math.min(gmin, terrain.heightAt(px, pz), terrain.heightAt(o.x, o.z)); }
+        const skirtBot = Math.min(-1, gmin - base - 0.3);
+        if (spec.skirtFacade && skirtBot < -1.5) addTo(bucket, 'f:' + spec.skirtFacade, wallQuad(se.p, se.q, skirtBot, 0, nu, skirtBot / fh, 0, flip)); // tall downhill face: continue the facade down
+        else addTo(bucket, 'plinth', wallQuad(se.p, se.q, skirtBot, 0.0, 1, 0, 1, flip));
+      }
+      const y0 = cut ? pf.soffit : 0; // above the passage opening
+      const lowTop = lowN * fh;
+      if (y0 < lowTop - 0.05) addTo(bucket, 'f:' + gfKey, wallQuad(se.p, se.q, y0, lowTop, ng, y0 / fh, lowN, flip));
+      const mid0 = Math.max(lowTop, y0);
+      if (midN > 0) addTo(bucket, 'f:' + upKey, wallQuad(se.p, se.q, mid0, (lowN + midN) * fh, nu, mid0 / fh, lowN + midN, flip));
+      if (topN) addTo(bucket, 'f:' + topKey, wallQuad(se.p, se.q, (levels - 1) * fh, H, Math.max(1, Math.round(len / F[topKey].bay)), 0, 1, flip));
+    }
   }
+  if (pf) buildPassage(pf, ring, bucket, base, terrain, colliders, H);
   // roof
   const shape = new THREE.Shape(ring.map(([x, z]) => new THREE.Vector2(x, -z)));
   const rg = new THREE.ShapeGeometry(shape); rg.rotateX(-Math.PI / 2); rg.translate(0, H + 0.02, 0);
@@ -212,9 +248,47 @@ function buildBuilding(b, spec, gbucket, env) {
   });
   if (spec.extras) spec.extras(ctx2, bucket);
   for (const [key, geos] of bucket) for (const g of geos) { g.translate(0, base, 0); addTo(gbucket, key, g); }
-  colliders.addPolygon(ring, base - 1.2, base + H + 1);
+  if (!ring.passageDone) colliders.addPolygon(ring, base - 1.2, base + H + 1);
   ctx2.base = base;
   return ctx2;
+}
+
+// passage through a building: walls, soffit with lights, road + sidewalks, colliders (absolute y)
+function buildPassage(pf, ring, bucket, base, terrain, colliders, H) {
+  const { ax, az, ux, uz, nx, nz, half, yP, soffit, L } = pf;
+  const P = (u, v) => [ax + ux * u + nx * v, az + uz * u + nz * v];
+  // interior extent along u: where the corridor centreline / sides are inside the footprint
+  let u0 = null, u1 = null;
+  for (let u = -3; u <= L + 3; u += 0.25) if (pointIn(ring, ...P(u, 0))) { if (u0 === null) u0 = u; u1 = u; }
+  if (u0 === null) return;
+  u0 -= 1.2; u1 += 1.2;
+  const rel = yP - base, rot = -Math.atan2(uz, ux);
+  const bx = (w, h, d, u, v, y) => { const [x, z] = P(u, v); return box(w, h, d, x, y, z, rot); };
+  const quad = (pts, y, up) => { const g = new THREE.BufferGeometry(); const pos = []; pts.forEach(([x, z]) => pos.push(x, y, z));
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(up ? [0, 2, 1, 0, 3, 2] : [0, 1, 2, 0, 2, 3]); g.computeVertexNormals(); return g; };
+  const strip = (v0, v1, y, key, up) => addTo(bucket, key, quad([P(u0, v0), P(u1, v0), P(u1, v1), P(u0, v1)], y, up));
+  // road + sidewalks + kerbs
+  strip(-4.2, 4.2, rel + 0.14, 'asphalt', true);
+  strip(-half, -4.2, rel + 0.2, 'walk', true); strip(4.2, half, rel + 0.2, 'walk', true);
+  const kerb = (v) => addTo(bucket, 'walk', bx(u1 - u0, 0.14, 0.15, (u0 + u1) / 2, v, rel + 0.1));
+  kerb(-4.3); kerb(4.3);
+  // side walls (dark concrete) and soffit
+  for (const sgn of [-1, 1]) { const g = wallQuad(P(u0, sgn * half), P(u1, sgn * half), rel, soffit, 1, 0, 1, sgn > 0); addTo(bucket, 'passWall', g); }
+  addTo(bucket, 'soffit', quad([P(u0, -half), P(u1, -half), P(u1, half), P(u0, half)], soffit - 0.02, false));
+  // light strips on the soffit + column-like piers along the walls
+  for (let u = u0 + 2; u < u1 - 1; u += 4) for (const v of [-2.6, 2.6]) addTo(bucket, 'lamp', bx(2.0, 0.08, 0.5, u, v, soffit - 0.12));
+  for (let u = u0 + 3; u < u1 - 1; u += 8) for (const sgn of [-1, 1]) addTo(bucket, 'passWall', bx(0.7, soffit - rel, 0.5, u, sgn * (half - 0.25), rel));
+  // colliders: two solid side blocks (outside the corridor, floor to soffit) + the mass above the opening
+  const clipHalf = (sgn) => { // ring clipped to v*sgn >= half
+    let out = ring.slice();
+    const inside = (p) => sgn * ((p[0] - ax) * nx + (p[1] - az) * nz) >= half;
+    const res = []; for (let i = 0; i < out.length; i++) { const a = out[i], b = out[(i + 1) % out.length], ia = inside(a), ib = inside(b);
+      if (ia) res.push(a);
+      if (ia !== ib) { const va = sgn * ((a[0] - ax) * nx + (a[1] - az) * nz), vb = sgn * ((b[0] - ax) * nx + (b[1] - az) * nz), t = (half - va) / (vb - va); res.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]); } }
+    return res; };
+  for (const sgn of [-1, 1]) { const r = clipHalf(sgn); if (r.length > 2) colliders.addPolygon(r, base - 1.2, yP + (soffit - rel) + 0.5); }
+  colliders.addPolygon(ring, yP + (soffit - rel) - 0.1, base + H + 1);
+  ring.passageDone = true;
 }
 
 // outward-facing helper for canopies etc.: point at fraction t along edge, pushed outward by d
@@ -237,6 +311,7 @@ function canopy(e, ctx2, bucket, t, w, depth, y, yb = 0, postDrop = 0) {
   }
 }
 
+const SIGNS = [];
 // ---------- building specs ----------
 const SPECS = {
   nicol: { // Hariri Pontarini 2021: glass between vertical bronze-toned fins; skylit central atrium (photo: nicol-building-800x600-1)
@@ -253,6 +328,7 @@ const SPECS = {
     // blue-green curtain wall on the river-facing (SW) faces, dark grey brick wings, louvred top storey under a cantilevered slab
     levels: 7, // 6 occupied + penthouse; LiDAR 33.5 m
     facade: (e) => [2, 4, 29].includes(e.i) ? { up: 'rcGlass', gf: 'shop', top: 'darkLouver' } : { up: 'rcBrick', gf: 'rcBrick', top: 'darkLouver' },
+    passage: { a: [-34, 425], b: [2, 399], half: 6.5, clear: 4.2, get yP() { return PASS.yP; } }, // OSM building_passage (University Dr to P16 parkade) + 2 footways
     entrances: [[2, 0.14]], // under the cantilever where glass meets the brick wing
     mech: [[0, 0, 9, 3.2, 6], [-12, 6, 6, 2.6, 5]],
     extras: (c, bk) => { // projecting roof slab
@@ -271,12 +347,23 @@ const SPECS = {
     mech: [[0, 0, 10, 3.5, 8]],
   },
   unicentre: { // 1970 brown-grey brick + board-formed concrete; glass storefront ground floor (photo: nideyinan-800x600-1)
-    facade: (e, c) => ({ up: 'uniBrick', gf: (e === c.longest[0] || e.i === 34) ? 'shop' : 'uniBrick' }),
-    entrances: [[34, 0.5], [35, 0.5]],
+    levels: 4, parapet: 0.35, skirtFacade: 'uniBrick', lowFloors: 1,
+    // north/east older wings = dark brick; west additions (edges 30-35) grey block; glass storefront on the long south faces
+    facade: (e, c) => ({ up: (e.i >= 30 || e.i <= 2 || e.i === 8) ? 'uniBlock' : (e.i === 35 ? 'uniGlass' : 'uniBrick'), gf: (e === c.longest[0] || e.i === 34 || e.i === 35) ? 'shop' : ((e.i >= 30 || e.i <= 2 || e.i === 8) ? 'uniBlock' : 'uniBrick') }),
+    entrances: [[8, 0.5], [34, 0.5], [35, 0.5]],
     mech: [[0, 0, 8, 2.8, 6]],
     extras: (c, bk) => {
       let cx = 0, cz = 0; c.ring.forEach(p => { cx += p[0]; cz += p[1]; }); cx /= c.ring.length; cz /= c.ring.length;
       if (pointIn(c.ring, cx, cz)) addTo(bk, 'skylight', box(5, 0.6, 18, cx + 8, c.H, cz - 3));
+      // 2000s addition on edge 8 (photo nideyinan-800x600-1): tall glazed stair bay beside a dark brick pier, grey block, roof antenna
+      const e = c.edges[8], o = outward(e, c, 0.5, 0.3), ex = (e.dx / e.len), ez = (e.dz / e.len);
+      addTo(bk, 'uniGlassBox', box(5.5, c.H + 1.0, 0.6, o.x, 0, o.z, o.ang));
+      addTo(bk, 'uniPier', box(1.4, c.H + 1.6, 0.9, o.x + ex * 3.7, 0, o.z + ez * 3.7, o.ang));
+      addTo(bk, 'mechTop', box(0.12, 4.5, 0.12, o.x - ex * 3, c.H, o.z - ez * 3));
+      // sign: dark panel on two posts beside the entrance (plain sans-serif text, no logo)
+      const sx = o.x + o.nx * 5.5 - ex * 3.5, sz = o.z + o.nz * 5.5 - ez * 3.5;
+      const gy = c.terrain.heightAt(sx, sz);
+      SIGNS.push({ x: sx, z: sz, y: gy, ang: o.ang, text: 'Nideyinàn' });
     },
   },
   mackenzie: { // 1964: red-brown brick, wide white concrete slab edges, narrow vertical windows (photo: mackenzie-800x600-1)
@@ -291,6 +378,18 @@ const SPECS = {
   },
 };
 
+// ---------- prepare: level the floor of the Richcraft passage ----------
+const PASS = { yP: undefined };
+export function prepare(ctx) {
+  const { terrain } = ctx;
+  const a = [-34, 425], b = [2, 399], half = 6.5, L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  const ux = (b[0] - a[0]) / L, uz = (b[1] - a[1]) / L, nx = -uz, nz = ux;
+  const P = (u, v) => [a[0] + ux * u + nx * v, a[1] + uz * u + nz * v];
+  let sum = 0; for (let k = 0; k <= 8; k++) { const [x, z] = P(L * k / 8, 0); sum += terrain.heightAt(x, z); }
+  PASS.yP = sum / 9;
+  terrain.flatten([P(-1, -half - 1), P(L + 1, -half - 1), P(L + 1, half + 1), P(-1, half + 1)], PASS.yP);
+}
+
 // ---------- build ----------
 export function build(ctx) {
   const { scene, data } = ctx;
@@ -304,7 +403,7 @@ export function build(ctx) {
   }
   const fixed = {
     roof: plain(0x5a5d60, 0.95), trim: plain(0xc9c6bf, 0.9), mech: plain(0x8d9094, 0.8, 0.2),
-    mechTop: plain(0x5a5d60, 0.9), skylight: plain(0x9fc3cf, 0.2, 0.3), door: plain(0xa9cad6, 0.15, 0.2), doorFrame: plain(0x4a5560, 0.5, 0.3), canopy: plain(0x4a5560, 0.5, 0.3), slab: plain(0xc8c8c6, 0.8, 0.05), plinth: plain(0x9d9a93, 0.95), step: plain(0xb8b4aa, 0.95),
+    mechTop: plain(0x5a5d60, 0.9), skylight: plain(0x9fc3cf, 0.2, 0.3), uniGlassBox: plain(0x8fb4c6, 0.15, 0.3), uniPier: plain(0x4a3a37, 0.9), door: plain(0xa9cad6, 0.15, 0.2), doorFrame: plain(0x4a5560, 0.5, 0.3), canopy: plain(0x4a5560, 0.5, 0.3), slab: plain(0xc8c8c6, 0.8, 0.05), asphalt: dbl(0x68696b), walk: dbl(0xb4b2ab), passWall: dbl(0x9a978f), soffit: dbl(0xb9b6ae), lamp: new THREE.MeshBasicMaterial({ color: 0xfff3d0 }), plinth: plain(0x9d9a93, 0.95), step: plain(0xb8b4aa, 0.95),
   };
   const group = new THREE.Group(); group.name = 'landmarks-east';
   for (const [key, geos] of bucket) {
@@ -314,10 +413,21 @@ export function build(ctx) {
     else m = fixed[key];
     // strip to common attributes
     const clean = geos.map(g => { const n = g.index ? g.toNonIndexed() : g; for (const a of Object.keys(n.attributes)) if (!['position', 'normal', 'uv'].includes(a)) n.deleteAttribute(a); return n; });
+    if (clean.some(g => !g.attributes.uv)) for (const g of clean) if (!g.attributes.uv) // merge needs matching attributes
+      g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
     const merged = mergeGeometries(clean, false);
     if (!merged) continue;
     const mesh = new THREE.Mesh(merged, m);
     mesh.castShadow = true; mesh.receiveShadow = true; group.add(mesh);
+  }
+  for (const sg of SIGNS) {
+    const cv = document.createElement('canvas'); cv.width = 512; cv.height = 128;
+    const g = cv.getContext('2d'); g.fillStyle = '#23262b'; g.fillRect(0, 0, 512, 128);
+    g.fillStyle = '#f2f2f2'; g.font = 'bold 64px Arial, Helvetica, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(sg.text, 256, 66);
+    const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace;
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 0.6), new THREE.MeshBasicMaterial({ map: t, side: THREE.DoubleSide }));
+    m.position.set(sg.x, sg.y + 1.9, sg.z); m.rotation.y = sg.ang; group.add(m);
+    for (const k of [-1, 1]) { const p = new THREE.Mesh(new THREE.BoxGeometry(0.1, 2.2, 0.1), plain(0x1d1f22)); p.position.set(sg.x + Math.cos(sg.ang) * k * 1.1, sg.y + 1.1, sg.z - Math.sin(sg.ang) * k * 1.1); group.add(p); }
   }
   scene.add(group);
 }

@@ -65,7 +65,7 @@ export function getStyle(b) {
 function shade(hex, k) { return new THREE.Color(hex).multiplyScalar(k).getHex(); }
 function isReddish(hex) { const c = new THREE.Color(hex); return c.r > c.g * 1.3 && c.r > c.b * 1.3; }
 
-const TYPE_ID = { none: 0, ribbon: 1, punched: 2, curtain: 3, deck: 4, glassband: 5, piers: 6 };
+const TYPE_ID = { none: 0, ribbon: 1, punched: 2, curtain: 3, deck: 4, glassband: 5, piers: 6, fins: 7 };
 export const winTypeId = (t) => TYPE_ID[t] ?? 0;
 
 /**
@@ -99,7 +99,17 @@ export function makeFacadeMaterial(style = {}, opts = {}) {
           float fl = floor(vUvM.y / fh); float fy = (vUvM.y - fl * fh) / fh;
           float cell = floor(vUvM.x / sp); float cu = (vUvM.x - cell * sp) / sp;
           float m = 0.0;
-          if (ty > 5.5) { m = 0.0; diffuseColor.rgb *= 1.0 - 0.15 * step(cu, 0.09) - 0.06 * step(0.9, fy); }
+          bool finsT = ty > 6.5;
+          if (finsT) {
+            float fu = fract(vUvM.x / 1.5);
+            if (vUvM.y < 5.2) { m = step(0.12, fy) * step(vUvM.y, 4.9) * step(0.04, fract(vUvM.x / 3.0)); m *= step(0.5, vUvM.y); }   // double-height glazed base with mullions
+            else {
+              m = step(0.37, fu) * step(fy * fh, fh - 0.15) * step(0.15, fy * fh) * step(0.0, 1.0);   // tall slot between 0.55 m fins; thin 0.15 m spandrel
+              m *= step(vUvM.y, 1.0e4);
+              diffuseColor.rgb *= 1.0 - 0.1 * step(0.3, fu) * step(fu, 0.37);   // fin edge relief
+            }
+          }
+          else if (ty > 5.5) { m = 0.0; diffuseColor.rgb *= 1.0 - 0.15 * step(cu, 0.09) - 0.06 * step(0.9, fy); }
           else if (ty > 4.5) { m = step(0.03, fy) * step(fy, 0.97); }
           else if (ty > 3.5) { m = step(0.16, fy) * step(fy, 0.64) * step(cu, 0.94); }
           else if (ty > 2.5) { m = step(0.1, fy) * step(fy, 0.9) * step(0.06, cu) * step(cu, 0.97); }
@@ -108,11 +118,12 @@ export function makeFacadeMaterial(style = {}, opts = {}) {
           if (fl < 0.5 && ty > 1.5 && ty < 2.5) m *= 0.0;  // ground floor of punched: solid brick base
           float r = h21(vec2(cell, fl));
           vec3 g = mix(uGlass, uGlassLight, clamp(0.25 + r * 0.25 + fy * 0.5, 0.0, 1.0));
+          if (finsT) g = mix(vec3(0.07, 0.11, 0.20), vec3(0.20, 0.29, 0.42), clamp(fy * 0.6 + r * 0.15, 0.0, 1.0));
           if (ty > 3.5 && ty < 4.5) g = vec3(0.16, 0.16, 0.15) * (0.7 + 0.6 * fy);
           if (ty > 4.5 && ty < 5.5) g = mix(vec3(0.50, 0.66, 0.74), vec3(0.70, 0.82, 0.88), fy);
           diffuseColor.rgb = mix(diffuseColor.rgb, g, m);
           // subtle horizontal slab line between floors
-          diffuseColor.rgb *= 1.0 - 0.10 * step(fy, 0.04) * (1.0 - m);
+          diffuseColor.rgb *= 1.0 - (finsT ? 0.0 : 0.10) * step(fy, 0.04) * (1.0 - m);
         }`);
   };
   mat.customProgramCacheKey = () => 'facade' + (perVertex ? 'V' : 'U');

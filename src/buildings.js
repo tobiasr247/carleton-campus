@@ -87,6 +87,7 @@ export function build(ctx) {
       colliders.addPolygon(inset, base, base + og.height);
       colliders.addPolygon(outer, base + og.height, y1);
     }
+    const cornerV = st.windows.type === 'fins' ? outer.reduce((m, p) => (p[0] - p[1] < m[0] - m[1] ? p : m), outer[0]) : null; // south-west-most corner
     for (const ring of [outer, ...holes]) {
       let u = 0;
       for (let i = 0; i < ring.length; i++) {
@@ -119,6 +120,11 @@ export function build(ctx) {
           const top = Math.min(y1 - 1, base + Math.min(3, Math.max(0.9, gm - base + 0.5)));
           quad(trim, A, B, ySink, top, 0, len, nx, nz, plinthC);
           quad(acc, A, B, top, y1, u, u + len, nx, nz, rgb, win, base);
+        } else if (cornerV && ring === outer && (A === cornerV || B === cornerV)) { // full-height glass corner strip, no fins
+          const cut = Math.min(3, len / 2), win2 = [win[0], 5, win[2], win[3]];
+          const f = A === cornerV ? cut / len : 1 - cut / len, M = [A[0] + dx * f, A[1] + dz * f], um = u + len * f;
+          if (A === cornerV) { quad(acc, A, M, ySink, y1, u, um, nx, nz, rgb, win2, base); quad(acc, M, B, ySink, y1, um, u + len, nx, nz, rgb, win, base); }
+          else { quad(acc, A, M, ySink, y1, u, um, nx, nz, rgb, win, base); quad(acc, M, B, ySink, y1, um, u + len, nx, nz, rgb, win2, base); }
         } else quad(acc, A, B, ySink, y1, u, u + len, nx, nz, rgb, win, base);
         if (st.parapet) {
           const o = 0.2, oi = -0.15, yt = y1 + 0.7;
@@ -150,6 +156,17 @@ export function build(ctx) {
       const pt = (t, o) => [mx + ex * t + nx * o, mz + ez * t + nz * o];
       quad(trim, pt(-4, 0.06), pt(4, 0.06), gy, gy + 4.2, 0, 8, nx, nz, [0.72, 0.12, 0.14]);
       quad(trim, pt(-1.6, 0.1), pt(1.6, 0.1), gy, gy + 2.6, 0, 3.2, nx, nz, [0.12, 0.16, 0.2]);
+    }
+    if (st.windows.type === 'fins') { // projecting entrance canopy over the middle of the longest wall
+      let bi = 0, bl = 0; outer.forEach((p, i) => { const q = outer[(i + 1) % outer.length], l = Math.hypot(q[0] - p[0], q[1] - p[1]); if (l > bl) { bl = l; bi = i; } });
+      const A = outer[bi], B = outer[(bi + 1) % outer.length], ex = (B[0] - A[0]) / bl, ez = (B[1] - A[1]) / bl, nx = -ez, nz = ex;
+      const half = Math.min(9, bl * 0.25), cy = base + 4.6, pr = 2.6, cc = [0.22, 0.23, 0.25], mx = (A[0] + B[0]) / 2, mz = (A[1] + B[1]) / 2;
+      const P = (t, o) => [mx + ex * t + nx * o, mz + ez * t + nz * o];
+      const c0 = P(-half, 0), c1 = P(half, 0), c2 = P(half, pr), c3 = P(-half, pr);
+      quad(trim, c3, c2, cy, cy + 0.35, 0, 2 * half, nx, nz, cc);
+      quad(trim, c1, c2, cy, cy + 0.35, 0, pr, ex, ez, cc);
+      quad(trim, c3, c0, cy, cy + 0.35, 0, pr, -ex, -ez, cc);
+      for (const [y, nyv] of [[cy + 0.35, 1], [cy, -1]]) for (const q of [c0, c1, c2, c0, c2, c3]) { trim.p.push(q[0], y, q[1]); trim.n.push(0, nyv, 0); trim.uv.push(0, 0); trim.c.push(cc[0], cc[1], cc[2]); }
     }
     // rooftop mechanical boxes on big campus roofs
     if (st.parapet && !st.house) {

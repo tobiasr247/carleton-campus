@@ -149,7 +149,7 @@ def main():
 
     out = {"origin": {"lat": ORIGIN[0], "lon": ORIGIN[1]}, "buildings": [], "roads": [], "areas": [],
            "rail": [], "trees": [], "treeRows": [], "barriers": [],
-           "points": {k: [] for k in ("bench", "lamp", "bin", "bike", "picnic", "water", "crossing", "bollard", "gate", "entrance")}}
+           "points": {k: [] for k in ("bench", "lamp", "bin", "bike", "picnic", "water", "crossing", "bollard", "gate", "entrance", "signal", "pedsignal", "stop")}}
 
     for w in ways.values():
         t = w.get("tags")
@@ -271,7 +271,8 @@ def main():
             t = e["tags"]
             k = ({"bench": "bench", "bicycle_parking": "bike", "waste_basket": "bin", "drinking_water": "water"}.get(t.get("amenity"))
                  or ("picnic" if t.get("leisure") == "picnic_table" else None)
-                 or {"street_lamp": "lamp", "crossing": "crossing"}.get(t.get("highway"))
+                 or ("pedsignal" if t.get("highway") == "crossing" and t.get("crossing") == "traffic_signals" else None)
+                 or {"street_lamp": "lamp", "crossing": "crossing", "traffic_signals": "signal", "stop": "stop"}.get(t.get("highway"))
                  or {"bollard": "bollard", "gate": "gate", "lift_gate": "gate"}.get(t.get("barrier"))
                  or ("entrance" if "entrance" in t else None))
             if k == "entrance":

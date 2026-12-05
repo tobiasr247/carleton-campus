@@ -142,7 +142,7 @@ export function build(ctx) {
   }
   // A11's underpass decks carry the crossing rail/road: skip decals within S/2 of X along f
   const plans = (ctx.structures && ctx.structures.plans) || [];
-  const cutKeys = new Set(['road', 'path', 'mark', 'rail']);
+  const cutKeys = new Set(['road', 'path', 'mark', 'rail', 'area']); // 'area' strips = rail ballast + shore band (fills are not strips)
   function cut(key, x, z) {
     if (!plans.length || !cutKeys.has(key)) return false;
     for (const p of plans) {
@@ -169,12 +169,13 @@ export function build(ctx) {
     }
   }
   // Ribbon along a polyline with round-ish joints.
-  function ribbon(key, pts, w, off, color) {
+  function ribbon(key, pts, w, off, color, capStart = true, capEnd = true) {
     const b = buf(key), hw = w / 2;
     for (let i = 0; i < pts.length - 1; i++) strip(key, pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1], w, off, color);
     const n = hw > 4 ? 10 : 5;
     for (let pi = 0; pi < pts.length; pi++) {
       const [x, z] = pts[pi];
+      if ((pi === 0 && !capStart) || (pi === pts.length - 1 && !capEnd)) continue;
       if (cut(key, x, z)) continue;
       if (pi > 0 && pi < pts.length - 1) { // skip joints that are nearly straight
         const [px, pz] = pts[pi - 1], [qx, qz] = pts[pi + 1];
@@ -370,6 +371,93 @@ float vn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
   // ---------- roads & paths ----------
   const carKinds = new Set(['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'unclassified', 'residential', 'service', 'trunk_link', 'primary_link', 'secondary_link', 'tertiary_link', 'living_street']);
   const pathKinds = new Set(['footway', 'path', 'pedestrian', 'cycleway', 'corridor', 'track']);
+  // spatial grid of drawn vehicle-road segments (for kerb / sidewalk clipping)
+  const GC = 24;
+  function mkGrid() { return new Map(); }
+  function gAdd(grid, seg) {
+    const r = seg.hw + 1;
+    for (let i = Math.floor((Math.min(seg.ax, seg.bx) - r) / GC); i <= Math.floor((Math.max(seg.ax, seg.bx) + r) / GC); i++)
+      for (let j = Math.floor((Math.min(seg.az, seg.bz) - r) / GC); j <= Math.floor((Math.max(seg.az, seg.bz) + r) / GC); j++) {
+        const k = i * 100003 + j; let a = grid.get(k); if (!a) grid.set(k, a = []); a.push(seg);
+      }
+  }
+  function gHit(grid, x, z, excl, margin) { // true if (x,z) is within seg.hw+margin of any seg not of road excl
+    const a = grid.get(Math.floor(x / GC) * 100003 + Math.floor(z / GC)); if (!a) return false;
+    for (const sg of a) {
+      if (sg.id === excl) continue;
+      const dx = sg.bx - sg.ax, dz = sg.bz - sg.az, L2 = dx * dx + dz * dz || 1;
+      const t = Math.max(0, Math.min(1, ((x - sg.ax) * dx + (z - sg.az) * dz) / L2));
+      if (Math.hypot(x - sg.ax - dx * t, z - sg.az - dz * t) < sg.hw + margin) return true;
+    }
+    return false;
+  }
+  const isCar = r => r.pts && r.pts.length > 1 && !r.tunnel && !r.campusTunnel && !r.bridge && carKinds.has(r.kind);
+  const gAll = mkGrid(), gMain = mkGrid(), gPath = mkGrid();
+  for (const r of data.roads) {
+    if (r.pts && r.pts.length > 1 && !r.tunnel && !r.campusTunnel && !r.bridge && pathKinds.has(r.kind)) {
+      for (let i = 0; i < r.pts.length - 1; i++) gAdd(gPath, { id: r.id, ax: r.pts[i][0], az: r.pts[i][1], bx: r.pts[i + 1][0], bz: r.pts[i + 1][1], hw: 0.2 });
+    }
+  }
+  // OSM widths are guesses: where a parallel sidewalk centreline lies inside the guessed carriageway, narrow the road so
+  // the sidewalk sits beside the kerb (path half-width 1.4 + kerb 0.2).
+  const hwEff = new Map();
+  function effHW(r) {
+    if (hwEff.has(r.id)) return hwEff.get(r.id);
+    const hw0 = (r.width || 6) / 2, cands = [];
+    for (let i = 0; i < r.pts.length - 1; i++) {
+      const [ax, az] = r.pts[i], [bx, bz] = r.pts[i + 1], L = Math.hypot(bx - ax, bz - az); if (L < 1) continue;
+      const ux = (bx - ax) / L, uz = (bz - az) / L;
+      for (let t = 1; t < L; t += 3) {
+        const x = ax + ux * t, z = az + uz * t;
+        let best = 1e9;
+        for (let ci = -1; ci <= 1; ci++) for (let cj = -1; cj <= 1; cj++) {
+          const a = gPath.get((Math.floor(x / GC) + ci) * 100003 + Math.floor(z / GC) + cj); if (!a) continue;
+          for (const sg of a) {
+            const dx = sg.bx - sg.ax, dz = sg.bz - sg.az, l = Math.hypot(dx, dz) || 1;
+            if (Math.abs((dx * ux + dz * uz) / l) < 0.92) continue;
+            const q = Math.max(0, Math.min(1, ((x - sg.ax) * dx + (z - sg.az) * dz) / (l * l)));
+            const d = Math.hypot(x - sg.ax - dx * q, z - sg.az - dz * q);
+            if (d > 1.5 && d < hw0 + 1.4 && d < best) best = d;
+          }
+        }
+        if (best < 1e8) cands.push(best - 1.6);
+      }
+    }
+    let hw = hw0;
+    if (cands.length >= 2) { cands.sort((a, b) => a - b); hw = Math.min(hw0, Math.max(2.8, cands[Math.floor(cands.length * 0.2)])); }
+    hwEff.set(r.id, hw); return hw;
+  }
+  for (const r of data.roads) {
+    if (isCar(r)) {
+      const hw = effHW(r);
+      for (let i = 0; i < r.pts.length - 1; i++) {
+        const sg = { id: r.id, ax: r.pts[i][0], az: r.pts[i][1], bx: r.pts[i + 1][0], bz: r.pts[i + 1][1], hw };
+        gAdd(gAll, sg); if (r.kind !== 'service') gAdd(gMain, sg);
+      }
+    }
+  }
+  // footway/path runs outside the main carriageways (crossings get zebra bars instead)
+  function pathRuns(pts) {
+    const runs = []; let cur = null;
+    const flush = (capEnd) => { if (cur && cur.length > 1) runs.push({ pts: cur, capStart: cur.capStart, capEnd }); cur = null; };
+    const inRoad = (x, z) => !/nokerb/.test(location.search) && gMain.size && gHit(gMain, x, z, -1, 0.1);
+    let prevIn = inRoad(pts[0][0], pts[0][1]);
+    if (!prevIn) { cur = [pts[0]]; cur.capStart = true; }
+    for (let i = 0; i < pts.length - 1; i++) {
+      const [ax, az] = pts[i], [bx, bz] = pts[i + 1], L = Math.hypot(bx - ax, bz - az), n = Math.max(1, Math.ceil(L / 0.5));
+      for (let k = 1; k <= n; k++) {
+        const t = k / n, x = ax + (bx - ax) * t, z = az + (bz - az) * t, inn = inRoad(x, z);
+        if (inn !== prevIn) {
+          if (inn) { if (cur) cur.push([x, z]); flush(false); }
+          else { cur = [[x, z]]; cur.capStart = false; }
+          prevIn = inn;
+        }
+      }
+      if (!prevIn && cur) cur.push(pts[i + 1]);
+    }
+    flush(true);
+    return runs;
+  }
   const bridges = [];
   const streams = [];
   data.roads.forEach((r, i) => {
@@ -379,14 +467,97 @@ float vn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
     if (r.kind.startsWith('waterway_')) { streams.push(r); return; }
     if (r.kind === 'steps') return;           // A11 builds stairs
     if (carKinds.has(r.kind)) {
-      const w = r.width || 6;
+      const w = effHW(r) * 2;
       ribbon('road', r.pts, w, 0.11 + (r.kind === 'service' ? 0 : 0.005), ASPH);
-      if (w >= 6 && r.kind !== 'service') dashed('mark', r.pts, 0.15, 0.17, C('#d8c34a'), 3, 6);
+      if (w >= 5.6 && r.kind !== 'service') dashed('mark', r.pts, 0.15, 0.17, C('#d8c34a'), 3, 6);
     } else if (pathKinds.has(r.kind)) {
       const w = Math.max(r.width || 2.5, 2.8);
-      ribbon('path', r.pts, w, 0.14, r.kind === 'cycleway' ? CYCLE : CONC);
+      for (const run of pathRuns(r.pts)) ribbon('path', run.pts, w, 0.14, r.kind === 'cycleway' ? CYCLE : CONC, run.capStart, run.capEnd);
     }
   });
+
+  // ---------- zebra crossings ----------
+  const crossPts = [...(data.points.crossing || []), ...(data.points.pedsignal || [])];
+  {
+    const WHITE = C('#f2f2ea');
+    for (const [cx, cz] of crossPts) {
+      let best = null, bd = 1e9;
+      for (const r of data.roads) {
+        if (!isCar(r) || r.kind === 'service') continue;
+        const hw = effHW(r);
+        for (let i = 0; i < r.pts.length - 1; i++) {
+          const [ax, az] = r.pts[i], [bx, bz] = r.pts[i + 1], dx = bx - ax, dz = bz - az, L2 = dx * dx + dz * dz || 1;
+          const t = Math.max(0, Math.min(1, ((cx - ax) * dx + (cz - az) * dz) / L2));
+          const px = ax + dx * t, pz = az + dz * t, d = Math.hypot(cx - px, cz - pz) - hw;
+          if (d < bd) { bd = d; const L = Math.sqrt(L2); best = { px, pz, ux: dx / L, uz: dz / L, hw }; }
+        }
+      }
+      if (!best || bd > 2.5) continue;
+      const nxv = -best.uz, nzv = best.ux;
+      for (let s = -best.hw + 0.5; s <= best.hw - 0.4; s += 1.0) {
+        const x = best.px + nxv * s, z = best.pz + nzv * s;
+        strip('mark', x - best.ux * 1.4, z - best.uz * 1.4, x + best.ux * 1.4, z + best.uz * 1.4, 0.5, 0.17, WHITE);
+      }
+    }
+  }
+
+  let kerbTris = 0;
+  // ---------- kerbs (one merged mesh) ----------
+  if (!/nokerb/.test(location.search)) {
+    const KH = 0.26, KW = 0.18, kb = { pos: [], nor: [] };
+    const parking = data.areas.filter(a => a.kind === 'parking').map(a => ({ r: a.outer, bb: ringBBox(a.outer) }));
+    const inParking = (x, z) => parking.some(({ r, bb }) => x > bb[0] && x < bb[2] && z > bb[1] && z < bb[3] && pointIn(x, z, r));
+    function pointIn(x, z, r) { let c = false; for (let i = 0, j = r.length - 1; i < r.length; j = i++) { const [xi, zi] = r[i], [xj, zj] = r[j]; if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) c = !c; } return c; }
+    const nearCross = (x, z) => crossPts.some(([cx, cz]) => Math.abs(cx - x) < 3 && Math.abs(cz - z) < 3 && Math.hypot(cx - x, cz - z) < 3);
+    const quad = (p0, p1, p2, p3, n) => { // p* = [x,y,z]; wound so the face normal agrees with n
+      for (const t of [[p0, p1, p2], [p0, p2, p3]]) {
+        const [a, b, c] = t;
+        const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+        const d = (uy * vz - uz * vy) * n[0] + (uz * vx - ux * vz) * n[1] + (ux * vy - uy * vx) * n[2];
+        const o = d < 0 ? [a, c, b] : [a, b, c];
+        for (const q of o) { kb.pos.push(q[0], q[1], q[2]); kb.nor.push(n[0], n[1], n[2]); }
+      }
+    };
+    for (const r of data.roads) {
+      if (!isCar(r)) continue;
+      const hw = effHW(r);
+      for (let i = 0; i < r.pts.length - 1; i++) {
+        const [ax, az] = r.pts[i], [bx, bz] = r.pts[i + 1], L = Math.hypot(bx - ax, bz - az); if (L < 0.5) continue;
+        const ux = (bx - ax) / L, uz = (bz - az) / L, np = Math.ceil(L / 3);
+        if (ax < B.minX - 40 || ax > B.maxX + 40 || az < B.minZ - 40 || az > B.maxZ + 40) continue;
+        for (const side of [-1, 1]) {
+          const nx_ = -uz * side, nz_ = ux * side;
+          const keep = [];
+          for (let k = 0; k < np; k++) {
+            const t0 = k / np * L, t1 = (k + 1) / np * L, tm = (t0 + t1) / 2;
+            const mx = ax + ux * tm + nx_ * (hw + KW / 2), mz = az + uz * tm + nz_ * (hw + KW / 2);
+            keep.push(!(gHit(gAll, mx, mz, r.id, 0.3) || gHit(gPath, mx, mz, -1, 1.0) || nearCross(mx, mz) || (r.kind === 'service' && inParking(mx, mz))));
+          }
+          // merge runs of kept 3 m pieces into quads of up to 9 m (roads are graded, so profiles are near-linear)
+          for (let k = 0; k < np;) {
+            if (!keep[k]) { k++; continue; }
+            let e = k; while (e + 1 < np && keep[e + 1] && e + 1 - k < 3) e++;
+            const t0 = k / np * L, t1 = (e + 1) / np * L;
+            const P = (t, o) => { const x = ax + ux * t + nx_ * o, z = az + uz * t + nz_ * o; return [x, z, H(x, z)]; };
+            const i0 = P(t0, hw), i1 = P(t1, hw), o0 = P(t0, hw + KW), o1 = P(t1, hw + KW);
+            const top = q => [q[0], q[2] + KH, q[1]], bot = q => [q[0], q[2] + 0.09, q[1]];
+            quad(top(i0), top(i1), top(o1), top(o0), [0, 1, 0]);
+            quad(bot(i0), bot(i1), top(i1), top(i0), [-nx_, 0, -nz_]);
+            k = e + 1;
+          }
+        }
+      }
+    }
+    if (kb.pos.length) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(kb.pos, 3));
+      g.setAttribute('normal', new THREE.Float32BufferAttribute(kb.nor, 3));
+      const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: '#c9c6bd', emissive: '#222222', roughness: 0.95, metalness: 0 }));
+      m.receiveShadow = true; m.frustumCulled = false; m.name = 'ground-kerb';
+      scene.add(m);
+      kerbTris = kb.pos.length / 9;
+    }
+  }
 
   // ---------- rail (bridge/tunnel segments are A11's) ----------
   const BALLAST = C('#a39b8a'), STEEL = C('#4a4a4e'), TIE = C('#5a4a3a');

@@ -70,7 +70,50 @@ export async function loadTerrain(url = 'data/terrain.json') {
       h[i * nx + j] = h[i * nx + j] * (1 - s) + target * s;
     }
   }
-  return { heightAt, minUnder, maxUnder, flatten, carveLine, datum: t.datum, cell, bounds: { x0, z0, x1: x0 + (nx - 1) * cell, z1: z0 + (nz - 1) * cell } };
+  // Grade a road: level side to side, long profile = the ground under its centreline, smoothed over ~±12 m.
+  // Cells within width/2 take the profile height; `blend` metres beyond ease back to the terrain.
+  function gradeRoad(pts, width, blend = 4) {
+    if (pts.length < 2) return;
+    const STEP = 2, prof = [], acc = [0];
+    for (let a = 0; a < pts.length - 1; a++) acc.push(acc[a] + Math.hypot(pts[a + 1][0] - pts[a][0], pts[a + 1][1] - pts[a][1]));
+    const total = acc[acc.length - 1];
+    if (total < 1) return;
+    const at = (s) => { // point at arc length s
+      let a = 0; while (a < pts.length - 2 && acc[a + 1] < s) a++;
+      const t = (s - acc[a]) / ((acc[a + 1] - acc[a]) || 1);
+      return [pts[a][0] + (pts[a + 1][0] - pts[a][0]) * t, pts[a][1] + (pts[a + 1][1] - pts[a][1]) * t];
+    };
+    const n = Math.max(2, Math.ceil(total / STEP) + 1);
+    for (let i = 0; i < n; i++) { const [x, z] = at(total * i / (n - 1)); prof.push(heightAt(x, z)); }
+    for (let pass = 0; pass < 3; pass++) { // moving average, ends held
+      const src = prof.slice(), R = 4;
+      for (let i = 1; i < n - 1; i++) {
+        let s = 0, c = 0;
+        for (let k = Math.max(0, i - R); k <= Math.min(n - 1, i + R); k++) { s += src[k]; c++; }
+        prof[i] = s / c;
+      }
+    }
+    const profAt = (s) => { const f = s / total * (n - 1), i = Math.min(n - 2, Math.floor(f)), u = f - i; return prof[i] * (1 - u) + prof[i + 1] * u; };
+    const reach = width / 2 + blend;
+    let mnx = Infinity, mxx = -Infinity, mnz = Infinity, mxz = -Infinity;
+    for (const [x, z] of pts) { mnx = Math.min(mnx, x); mxx = Math.max(mxx, x); mnz = Math.min(mnz, z); mxz = Math.max(mxz, z); }
+    const j0 = Math.max(0, Math.floor((mnx - reach - x0) / cell)), j1 = Math.min(nx - 1, Math.ceil((mxx + reach - x0) / cell));
+    const i0 = Math.max(0, Math.floor((mnz - reach - z0) / cell)), i1 = Math.min(nz - 1, Math.ceil((mxz + reach - z0) / cell));
+    for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
+      const x = x0 + j * cell, z = z0 + i * cell;
+      let best = Infinity, along = 0;
+      for (let a = 0; a < pts.length - 1; a++) {
+        const [ax, az] = pts[a], [bx, bz] = pts[a + 1], dx = bx - ax, dz = bz - az, L2 = dx * dx + dz * dz || 1;
+        const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / L2));
+        const d = Math.hypot(x - ax - dx * t, z - az - dz * t);
+        if (d < best) { best = d; along = acc[a] + (acc[a + 1] - acc[a]) * t; }
+      }
+      if (best > reach) continue;
+      const k = best <= width / 2 ? 1 : 1 - (best - width / 2) / blend, s = k * k * (3 - 2 * k);
+      h[i * nx + j] = h[i * nx + j] * (1 - s) + profAt(along) * s;
+    }
+  }
+  return { heightAt, minUnder, maxUnder, flatten, carveLine, gradeRoad, datum: t.datum, cell, bounds: { x0, z0, x1: x0 + (nx - 1) * cell, z1: z0 + (nz - 1) * cell } };
 }
 
 export function inside(x, z, r) {

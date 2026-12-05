@@ -4,9 +4,11 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
-const COLORS = { conc: '#bdbab2', concDark: '#a39f97', metal: '#2e3135', wood: '#8b6b46', asphalt: '#3d3f43', ballast: '#8a857d', steel: '#454c55', path: '#b2afa8', tread: '#d6d3ca', soffit: '#4b4c50', wallDark: '#b9b5aa', stone: '#8e8a82', limestone: '#c9c2b0', brick: '#9a5a45' };
+const COLORS = { conc: '#bdbab2', concDark: '#a39f97', metal: '#2e3135', wood: '#8b6b46', asphalt: '#3d3f43', ballast: '#8a857d', steel: '#454c55', path: '#b2afa8', tread: '#c9c5bc', riser: '#8f8b84', soffit: '#4b4c50', wallDark: '#b9b5aa', stone: '#8e8a82', limestone: '#c9c2b0', brick: '#9a5a45' };
 const CAR = new Set(['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'unclassified', 'residential', 'service', 'trunk_link', 'primary_link', 'secondary_link', 'tertiary_link', 'living_street']);
 const plans = [];
+const flights = [];
+const flightStats = { n: 0, worst: 0, worstId: '' };
 
 // ---------------------------------------------------------------- small geometry helpers
 const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
@@ -111,17 +113,109 @@ function railing(key, ptsL, ys) { // top bar + sparse posts (boxes only)
 }
 
 // ---------------------------------------------------------------- prepare: underpass cuts
+
+// ---------------------------------------------------------------- stairs planning (prepare): embed flights in the slope
+function segDist(p, a, b) {
+  const dx = b[0] - a[0], dz = b[1] - a[1], L2 = dx * dx + dz * dz || 1;
+  const t = clamp(((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / L2, 0, 1);
+  return Math.hypot(p[0] - a[0] - dx * t, p[1] - a[1] - dz * t);
+}
+function bldDist(data, p) {
+  let best = 1e9;
+  for (const b of data.buildings) {
+    if (b.minHeight > 2) continue;
+    const r = b.outer;
+    if (Math.abs(r[0][0] - p[0]) > 120 && Math.abs(r[0][1] - p[1]) > 120) continue;
+    for (let i = 0; i < r.length - 1; i++) best = Math.min(best, segDist(p, r[i], r[i + 1]));
+  }
+  return best;
+}
+// spec: { id, pts, width, steps, incline, rise (signed, along pts), ramp, noRail, covered }
+function planFlight(ctx, spec) {
+  const H = ctx.terrain.heightAt;
+  let pts = [];
+  for (const p of spec.pts) if (!pts.length || dist(p, pts[pts.length - 1]) > 0.05) pts.push([p[0], p[1]]);
+  if (spec.pts.length >= 8 && pts.length >= 2 && dist(pts[0], pts[pts.length - 1]) < cum(pts).pop() * 0.6) pts = [pts[0], pts[pts.length - 1]];
+  if (pts.length < 2) return;
+  let L = cum(pts).pop(); if (L < 0.25) return;
+  const a = pts[0], b = pts[pts.length - 1], hA = H(a[0], a[1]), hB = H(b[0], b[1]);
+  let up;
+  if (spec.rise) up = spec.rise > 0;
+  else if (spec.incline === 'up') up = true;
+  else if (spec.incline === 'down') up = false;
+  else if (Math.abs(hB - hA) > 0.3) up = hB > hA;
+  else up = bldDist(ctx.data, b) <= bldDist(ctx.data, a); // building entrance is the high end
+  if (!up) pts.reverse();
+  const lo = pts[0], hi0 = pts[pts.length - 1];
+  const ramp = !!spec.ramp || !(spec.steps > 0);
+  let n = ramp ? 1 : spec.steps;
+  let lowY = H(lo[0], lo[1]);
+  const dhT = H(hi0[0], hi0[1]) - lowY;
+  let rise = spec.rise ? Math.abs(spec.rise) : ramp ? clamp(Math.abs(dhT), 0.3, 0.6) : n * 0.17;
+  if (!spec.rise && !ramp) { const r = dhT / n; if (r >= 0.12 && r <= 0.25) rise = dhT; }
+  if (spec.topY) lowY = spec.topY - rise;
+  else if (spec.rise && Math.abs(dhT) < 0.5 * rise) lowY = H(hi0[0], hi0[1]) - rise; // photo features: the high end is the fixed landing (e.g. library 17.7)
+  // make sure treads are walkable depth: lengthen the high end into the hill if needed
+  if (!ramp && L < n * 0.26) {
+    const q = pts[pts.length - 2], e = pts[pts.length - 1], u = unit(q, e), add = n * 0.26 - L;
+    pts[pts.length - 1] = [e[0] + u[0] * add, e[1] + u[1] * add]; L += add;
+  }
+  const hi = pts[pts.length - 1], S = cum(pts), w = Math.max(spec.width || 2, 2);
+  // pieces
+  const pieces = [];
+  let y = lowY, steps = 0;
+  const segSteps = [];
+  for (let i = 0; i < pts.length - 1; i++) segSteps.push(ramp ? 1 : Math.max(1, Math.round(n * (S[i + 1] - S[i]) / L)));
+  const total = segSteps.reduce((s, v) => s + v, 0);
+  const rps = rise / (ramp ? 1 : total); // rise per step
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p = pts[i], q = pts[i + 1], ls = S[i + 1] - S[i], ns = segSteps[i];
+    if (ramp) { const y1 = y + rise * ls / L; pieces.push({ type: 'ramp', x0: p[0], z0: p[1], x1: q[0], z1: q[1], y0: y, y1, ns: 1 }); y = y1; continue; }
+    const k = Math.ceil(ns / 12), land = k > 1 ? 1.3 : 0, run = (ls - (k - 1) * land) / k;
+    if (run < 0.3) { const y1 = y + rps * ns; pieces.push({ type: 'flight', x0: p[0], z0: p[1], x1: q[0], z1: q[1], y0: y, y1, ns }); y = y1; continue; }
+    const u = unit(p, q);
+    let at = 0, left = ns;
+    for (let f = 0; f < k; f++) {
+      const m = f === k - 1 ? left : Math.round(ns / k); left -= m;
+      const y1 = y + rps * m;
+      pieces.push({ type: 'flight', x0: p[0] + u[0] * at, z0: p[1] + u[1] * at, x1: p[0] + u[0] * (at + run), z1: p[1] + u[1] * (at + run), y0: y, y1, ns: m });
+      at += run; y = y1;
+      if (f < k - 1) { pieces.push({ type: 'landing', x0: p[0] + u[0] * at, z0: p[1] + u[1] * at, x1: p[0] + u[0] * (at + land), z1: p[1] + u[1] * (at + land), y0: y, y1: y, ns: 0 }); at += land; }
+    }
+  }
+  const highY = y;
+  const cw = Math.max(w + 2, 6);
+  const d0 = unit(pts[0], pts[1]), d1 = unit(pts[pts.length - 2], hi);
+  const pads = [
+    { x0: lo[0] - d0[0] * 3, z0: lo[1] - d0[1] * 3, x1: lo[0], z1: lo[1], dx: d0[0], dz: d0[1], y: lowY },
+    { x0: hi[0], z0: hi[1], x1: hi[0] + d1[0] * 3, z1: hi[1] + d1[1] * 3, dx: d1[0], dz: d1[1], y: highY },
+  ];
+  const mism = Math.abs(dhT - rise);
+  flightStats.n++; if (mism > flightStats.worst) { flightStats.worst = mism; flightStats.worstId = spec.id; }
+  flights.push({ id: spec.id, pieces, pads, w, covered: !!spec.covered, noRail: !!spec.noRail, lowY, highY, rise, preMismatch: mism });
+}
+
 let feats = [];
 const skipped = [];
 export async function prepare(ctx) {
-  plans.length = 0; feats = []; skipped.length = 0;
+  plans.length = 0; feats = []; skipped.length = 0; flights.length = 0; flightStats.n = 0; flightStats.worst = 0;
+  try { planStairs(ctx); } catch (e) { console.warn('structures stairs', e); }
   try { planUnderpasses(ctx); } catch (e) { console.warn('structures prepare', e); }
   try {
     const res = await fetch('data/features.json');
     if (res.ok) feats = (await res.json()).features || [];
   } catch (e) { /* features.json optional */ }
   try { prepareFeatures(ctx); } catch (e) { console.warn('structures features prepare', e); }
-  ctx.structures = { plans, feats, skipped }; // debug / other modules
+  try { // carve every flight corridor 0.5 m BELOW the pitch (wide blend), then re-flatten all aprons to exact end heights
+    for (const fl of flights) for (const pd of fl.pads)
+      { const sh = pd === fl.pads[1] ? 1.5 : -1.5; ctx.terrain.carveLine([[pd.x0 + pd.dx * sh, pd.z0 + pd.dz * sh], [pd.x1 + pd.dx * sh, pd.z1 + pd.dz * sh]], 4, pd.y, pd.y, 0.5); }
+    // highest pieces first, so a lower piece's carve can only deepen (never refill) the ground beside a higher one
+    const all = [];
+    for (const fl of flights) for (const pc of fl.pieces) all.push([fl, pc]);
+    all.sort((A, B) => Math.max(B[1].y0, B[1].y1) - Math.max(A[1].y0, A[1].y1));
+    for (const [fl, pc] of all) ctx.terrain.carveLine([[pc.x0, pc.z0], [pc.x1, pc.z1]], Math.max(fl.w + 6, 10), pc.y0 - 0.5, pc.y1 - 0.5, 4); // 4 m grid: corridor must span whole cells
+  } catch (e) { console.warn('structures flights carve', e); }
+  ctx.structures = { plans, feats, skipped, flights, flightStats }; // debug / other modules
 }
 
 function polyArea(r) { let a = 0; for (let i = 0; i < r.length; i++) { const j = (i + 1) % r.length; a += r[i][0] * r[j][1] - r[j][0] * r[i][1]; } return a / 2; }
@@ -148,6 +242,14 @@ function conflict(ctx, f) {
   }
   return null;
 }
+function planStairs(ctx) {
+  for (const r of ctx.data.roads) {
+    if (r.kind !== 'steps' || r.campusTunnel || r.tunnel) continue;
+    if (r.id === 282079591) continue; // A6 owns the MacOdrum entrance steps
+    const p = r.pts[0]; if (Math.abs(p[0]) > 700 || Math.abs(p[1]) > 800) continue; // off campus
+    planFlight(ctx, { id: r.id, pts: r.pts, width: r.width, steps: r.steps, incline: r.incline, covered: r.covered });
+  }
+}
 function prepareFeatures(ctx) {
   const H = ctx.terrain.heightAt;
   feats = feats.filter(f => {
@@ -156,6 +258,12 @@ function prepareFeatures(ctx) {
     if (why) { skipped.push(f.id + ': ' + why); return false; }
     return true;
   });
+  for (const f of feats) {
+    const w = f.width || 2.5;
+    if (f.kind === 'stairs') planFlight(ctx, { id: f.id, pts: f.pts, width: w, steps: f.steps, rise: f.rise || undefined });
+    else if (f.kind === 'ramp') planFlight(ctx, { id: f.id, pts: f.pts, width: w, rise: f.rise || 0.3, ramp: true, topY: f.id === 'macodrum-quad-ramp' ? 17.75 : undefined }); // library entrance level (A6 flatten 17.8)
+    else if (f.kind === 'seating_steps') planFlight(ctx, { id: f.id, pts: f.pts, width: w, steps: f.steps || 3, rise: (f.steps || 3) * (f.height || 0.4), noRail: true });
+  }
   for (const f of feats) {
     if (f.kind !== 'sunken_court') continue;
     const r = f.pts;
@@ -196,24 +304,29 @@ function planUnderpasses(ctx) {
         best = { f, X: [e[b][0] + (e[b + 1][0] - e[b][0]) * h.t, e[b][1] + (e[b + 1][1] - e[b][1]) * h.t], dir: [d[0] / L, d[1] / L] };
       }
     }
-    if (!best) continue;
+    if (!best || best.f.type === 'path' || Math.abs(best.X[0]) > 700) continue; // Richcraft passage footways belong to A7
     const P0 = r.pts[0], P1 = r.pts[r.pts.length - 1];
-    const u0 = unit(r.pts[0], r.pts[1]), u1 = unit(r.pts[r.pts.length - 2], P1);
-    const am = unit(P0, P1);
-    const W = 8.5;
-    const sinT = Math.max(0.45, Math.abs(am[0] * best.dir[1] - am[1] * best.dir[0]));
-    const S = W / sinT + 3;
-    const f = best.dir, X = best.X;
+    const am = unit(P0, P1), f = best.dir, X = best.X;
+    const WW = 5.0;                       // wall-to-wall width; terrain carve is 2 m wider each side
+    const sinT = Math.max(0.45, Math.abs(am[0] * f[1] - am[1] * f[0]));
+    const S = (WW + 7) / sinT + 3;        // deck span along the rail/road
+    const dlen = best.f.w + 1.6;          // deck length along the path
     const ya = H(X[0] - f[0] * (S / 2 + 2), X[1] - f[1] * (S / 2 + 2)), yb = H(X[0] + f[0] * (S / 2 + 2), X[1] + f[1] * (S / 2 + 2));
-    const h0 = H(P0[0], P0[1]), h1 = H(P1[0], P1[1]);
-    const yp = Math.max(Math.min(h0, h1, Math.min(ya, yb) - 3.8), Math.min(h0, h1) - 6);
-    const dip = Math.min(h0, h1) - yp;
-    const E = clamp(dip / 0.11, 7, 30);
-    const A0 = [P0[0] - u0[0] * E, P0[1] - u0[1] * E], A1 = [P1[0] + u1[0] * E, P1[1] + u1[1] * E];
-    terrain.carveLine([A0, P0.slice()], W, H(A0[0], A0[1]), yp, 2);
-    terrain.carveLine([P1.slice(), A1], W, yp, H(A1[0], A1[1]), 2);
-    terrain.carveLine(r.pts, W, yp, yp, 2);
-    plans.push({ way: r, W, yp, S, X, f, ya, yb, ftype: best.f.type, fw: best.f.w, A0, A1, P0, P1 });
+    const base = (ya + yb) / 2, deckTh = 0.8;
+    const yp = base - deckTh - 3.0;       // 3.0 m clear under the deck
+    // centre on the crossing, flat floor = deck length + 2 m each side (at least the OSM tunnel)
+    const t = clamp((X[0] - P0[0]) * am[0] + (X[1] - P0[1]) * am[1], 0, dist(P0, P1));
+    const C = [P0[0] + am[0] * t, P0[1] + am[1] * t];
+    const hf = Math.max(dist(P0, P1) / 2, dlen / 2 + 2);
+    const F0 = [C[0] - am[0] * hf, C[1] - am[1] * hf], F1 = [C[0] + am[0] * hf, C[1] + am[1] * hf];
+    const E = clamp((base - yp) / 0.12, 10, 40);   // <= 12% ramps
+    const A0 = [F0[0] - am[0] * E, F0[1] - am[1] * E], A1 = [F1[0] + am[0] * E, F1[1] + am[1] * E];
+    const yA0 = Math.max(H(A0[0], A0[1]), yp), yA1 = Math.max(H(A1[0], A1[1]), yp);
+    const cw = WW + 4;
+    terrain.carveLine([A0, F0], cw, yA0, yp, 1.5);
+    terrain.carveLine([F1, A1], cw, yp, yA1, 1.5);
+    terrain.carveLine([F0, F1], cw, yp, yp, 1.5);
+    plans.push({ way: r, W: WW, yp, S, X, f, ya, yb, base, deckTh, ftype: best.f.type, fw: best.f.w, A0, A1, F0, F1, P0, P1, yA0, yA1, E, hf, dlen });
   }
 }
 function unit(a, b) { const L = dist(a, b) || 1; return [(b[0] - a[0]) / L, (b[1] - a[1]) / L]; }
@@ -224,7 +337,7 @@ export function build(ctx) {
   for (const k in buckets) delete buckets[k];
   const guard = (name, fn) => { try { fn(); } catch (e) { console.warn('structures: ' + name, e); } };
 
-  data.roads.forEach((r, i) => { if (r.kind === 'steps' && !r.campusTunnel) guard('stairs ' + i, () => stairs(r)); });
+  flights.forEach((fl, i) => guard('flight ' + i, () => flightBuild(fl)));
   plans.forEach((p, i) => guard('underpass ' + i, () => underpass(p)));
   data.roads.forEach((r, i) => {
     if (r.bridge && !r.kind.startsWith('waterway_') && r.kind !== 'steps' && !r.campusTunnel && r.pts.length >= 2) guard('bridge ' + i, () => bridge(r, 'road'));
@@ -246,6 +359,7 @@ export function build(ctx) {
     wood: new THREE.MeshStandardMaterial({ color: COLORS.wood, roughness: 0.9, side: THREE.DoubleSide }),
     asphalt: new THREE.MeshStandardMaterial({ color: COLORS.asphalt, roughness: 0.95, side: THREE.DoubleSide }),
     ballast: new THREE.MeshStandardMaterial({ color: COLORS.ballast, roughness: 1, side: THREE.DoubleSide }),
+    riser: new THREE.MeshStandardMaterial({ color: COLORS.riser, roughness: 0.95, side: THREE.DoubleSide }),
     tread: new THREE.MeshStandardMaterial({ color: COLORS.tread, roughness: 0.9, side: THREE.DoubleSide }),
     soffit: new THREE.MeshStandardMaterial({ color: COLORS.soffit, roughness: 1, side: THREE.DoubleSide }),
     wallDark: new THREE.MeshStandardMaterial({ color: COLORS.wallDark, roughness: 0.95, side: THREE.DoubleSide }),
@@ -266,108 +380,108 @@ export function build(ctx) {
     buckets[k].forEach(x => x.dispose());
   }
 
-  // ============================================================ stairs
-  function stairs(r) {
-    let pts = r.pts;
-    if (pts.length >= 8 && dist(pts[0], pts[pts.length - 1]) < cum(pts).pop() * 0.6) pts = [pts[0], pts[pts.length - 1]]; // spiral/covered: use chord
-    const S = cum(pts), total = S[S.length - 1];
-    if (total < 0.3) return;
-    const w = Math.max(r.width || 2, 2);
-    const pa = pts[0], pb = pts[pts.length - 1];
-    const hA = H(pa[0], pa[1]), hB = H(pb[0], pb[1]), dh = hB - hA;
-    const sign = r.rise ? Math.sign(r.rise) : r.incline === 'up' ? 1 : r.incline === 'down' ? -1 : (dh >= 0 ? 1 : -1);
-    let n = r.steps > 0 ? r.steps : 0, rise, yA, yB;
-    if (r.rise) {
-      rise = Math.abs(r.rise); n = r.ramp ? 1 : (n || Math.max(2, Math.round(rise / 0.17)));
-      const c = (hA + hB) / 2; yA = c - sign * rise / 2; yB = c + sign * rise / 2;
-    } else if (n) {
-      const nominal = n * 0.16;
-      if (Math.sign(dh) === sign && Math.abs(Math.abs(dh) - nominal) < nominal * 0.55) { rise = Math.abs(dh); yA = hA; yB = hB; }
-      else { rise = nominal; const c = (hA + hB) / 2; yA = c - sign * rise / 2; yB = c + sign * rise / 2; }
-    } else {
-      rise = Math.max(Math.abs(dh), 0.5); n = Math.max(2, Math.round(rise / 0.17));
-      const c = (hA + hB) / 2; yA = c - sign * rise / 2; yB = c + sign * rise / 2;
-    }
-    for (let s = 0; s < pts.length - 1; s++) {
-      const a = pts[s], b = pts[s + 1], ls = S[s + 1] - S[s]; if (ls < 0.25) continue;
-      const ta = S[s] / total, tb = S[s + 1] / total;
-      const y0 = yA + (yB - yA) * ta, y1 = yA + (yB - yA) * tb;
-      const ns = Math.max(1, Math.round(n * (tb - ta)));
-      const dx = (b[0] - a[0]) / ls, dz = (b[1] - a[1]) / ls, phi = -Math.atan2(dz, dx);
-      const R = y1 - y0, sd = Math.sign(R) || 1, base = Math.min(y0, y1) - 0.9;
-      // tread profile (always rising with u when R>0; flip by mirroring when descending)
-      const prf = [[0, base], [ls, base]];
-      const ys = (i) => y0 + R * i / ns;
-      prf.push([ls, ys(ns)]);
-      for (let i = ns - 1; i >= 0; i--) { prf.push([ls * (i + 1) / ns - ls / ns, ys(i + 1)]); if (i > 0) prf.push([ls * i / ns, ys(i)]); }
-      // after loop: (0, y1step1) -> add (0, y0)
-      prf.push([0, ys(0)]);
-      // remove consecutive duplicates
-      const clean = prf.filter((p, i) => i === 0 || Math.hypot(p[0] - prf[i - 1][0], p[1] - prf[i - 1][1]) > 1e-4);
-      if (r.ramp) prof('conc', [[0, base], [ls, base], [ls, y1], [0, y0]], w, 0, a[0], a[1], phi);
-      else {
-        prof('conc', clean, w, 0, a[0], a[1], phi);
-        for (let i = 0; i < ns; i++) prof('tread', [[ls * i / ns - 0.05, ys(i + 1)], [ls * (i + 1) / ns, ys(i + 1)], [ls * (i + 1) / ns, ys(i + 1) + 0.03], [ls * i / ns - 0.05, ys(i + 1) + 0.03]], w + 0.02, 0, a[0], a[1], phi);
+  // ============================================================ stairs (round 4: embedded flights)
+  function flightBuild(fl) {
+    const w = fl.w, hw = w / 2;
+    for (const pc of fl.pieces) {
+      const ls = Math.hypot(pc.x1 - pc.x0, pc.z1 - pc.z0); if (ls < 0.2) continue;
+      const dx = (pc.x1 - pc.x0) / ls, dz = (pc.z1 - pc.z0) / ls, phi = -Math.atan2(dz, dx), sx = -dz, sz = dx;
+      const { x0, z0, y0, y1 } = pc, R = y1 - y0;
+      let gmin = 1e9;
+      for (let k = 0; k <= 4; k++) for (const o of [-hw - 0.4, 0, hw + 0.4]) gmin = Math.min(gmin, H(x0 + dx * ls * k / 4 + sx * o, z0 + dz * ls * k / 4 + sz * o));
+      const base = Math.min(Math.min(y0, y1) - 0.5, gmin - 0.3);
+      if (pc.type !== 'flight') {
+        prof('tread', [[0, base], [ls, base], [ls, y1], [0, y0]], w, 0, x0, z0, phi);
+      } else {
+        const ns = pc.ns, ys = i => y0 + R * i / ns, prf = [[0, base], [ls, base], [ls, ys(ns)]];
+        for (let i = ns - 1; i >= 0; i--) { prf.push([ls * i / ns, ys(i + 1)]); if (i > 0) prf.push([ls * i / ns, ys(i)]); }
+        prf.push([0, ys(0)]);
+        prof('riser', prf.filter((p, i) => i === 0 || Math.hypot(p[0] - prf[i - 1][0], p[1] - prf[i - 1][1]) > 1e-4), w, 0, x0, z0, phi);
+        for (let i = 0; i < ns; i++) prof('tread', [[ls * i / ns - 0.03, ys(i + 1)], [ls * (i + 1) / ns, ys(i + 1)], [ls * (i + 1) / ns, ys(i + 1) + 0.05], [ls * i / ns - 0.03, ys(i + 1) + 0.05]], w + 0.02, 0, x0, z0, phi);
       }
-      // cheeks
-      const hi = Math.max(0.3, 0.32);
-      for (const sgn of [-1, 1]) prof('concDark', [[0, base], [ls, base], [ls, y1 + hi], [0, y0 + hi]], 0.24, sgn * (w / 2 + 0.12), a[0], a[1], phi);
-      if (Math.abs(R) > 0.45 && !r.noRail) { // handrails
-        const sx = -dz, sz = dx;
-        for (const sgn of [-1, 1]) {
-          const off = sgn * (w / 2 + 0.12);
-          const px = a[0] + sx * off, pz = a[1] + sz * off, qx = b[0] + sx * off, qz = b[1] + sz * off;
+      // cheek / retaining walls: top = max(pitch + 0.32, ground beside), bottom below both
+      const m = Math.max(2, Math.ceil(ls / 1.2));
+      for (const sg of [-1, 1]) {
+        const line = [], yb = [], yt = [];
+        for (let k = 0; k <= m; k++) {
+          const t = k / m, px = x0 + dx * ls * t + sx * sg * (hw + 0.12), pz = z0 + dz * ls * t + sz * sg * (hw + 0.12);
+          const pitch = y0 + R * t, gs = H(px + sx * sg * 1.6, pz + sz * sg * 1.6);
+          line.push([px, pz]); yt.push(Math.max(pitch + 0.32, gs + 0.06)); yb.push(Math.min(pitch - 0.6, gs - 0.3));
+        }
+        strip('conc', line, yb, yt, 0.12);
+      }
+      if (Math.abs(R) > 0.4 && !fl.noRail) {
+        for (const sg of [-1, 1]) {
+          const ox = sx * sg * (hw + 0.12), oz = sz * sg * (hw + 0.12), px = x0 + ox, pz = z0 + oz, qx = pc.x1 + ox, qz = pc.z1 + oz;
           bar('metal', px, y0 + 1.0, pz, qx, y1 + 1.0, qz, 0.06);
-          const np = Math.max(1, Math.round(ls / 5));
-          for (let k = 0; k <= np; k++) { const t = k / np; bar('metal', px + (qx - px) * t, y0 + (y1 - y0) * t + hi, pz + (qz - pz) * t, px + (qx - px) * t, y0 + (y1 - y0) * t + 1.0, pz + (qz - pz) * t, 0.06); }
+          const np = Math.max(1, Math.round(ls / 3));
+          for (let k = 0; k <= np; k++) { const t = k / np; bar('metal', px + (qx - px) * t, y0 + R * t + 0.3, pz + (qz - pz) * t, px + (qx - px) * t, y0 + R * t + 1.0, pz + (qz - pz) * t, 0.06); }
         }
       }
-      if (r.covered) {
-        slab('steel', a[0], a[1], b[0], b[1], y0 + 2.7, y1 + 2.7, w + 1.0, 0.14);
-        const sx = -dz, sz = dx;
-        for (const sgn of [-1, 1]) for (const [px, pz, yy] of [[a[0], a[1], y0], [b[0], b[1], y1]])
-          bar('steel', px + sx * sgn * (w / 2 + 0.3), yy, pz + sz * sgn * (w / 2 + 0.3), px + sx * sgn * (w / 2 + 0.3), yy + 2.7, pz + sz * sgn * (w / 2 + 0.3), 0.12);
+      if (fl.covered) {
+        slab('steel', x0, z0, pc.x1, pc.z1, y0 + 2.7, y1 + 2.7, w + 1.0, 0.14);
+        for (const sg of [-1, 1]) for (const [px, pz, yy] of [[x0, z0, y0], [pc.x1, pc.z1, y1]])
+          bar('steel', px + sx * sg * (hw + 0.3), yy, pz + sz * sg * (hw + 0.3), px + sx * sg * (hw + 0.3), yy + 2.7, pz + sz * sg * (hw + 0.3), 0.12);
       }
-      // floor ramp
-      const sx = -dz * w / 2, sz = dx * w / 2;
-      const ring = [[a[0] + sx, a[1] + sz], [b[0] + sx, b[1] + sz], [b[0] - sx, b[1] - sz], [a[0] - sx, a[1] - sz]];
-      const half = r.ramp ? 0 : Math.abs(R) / ns / 2 * sd;
-      ctx.floors.push({ ring, kind: 'stairs', heightAt: (x, z) => { const u = clamp(((x - a[0]) * dx + (z - a[1]) * dz) / ls, 0, 1); return y0 + R * u + half; } });
+      const ring = [[x0 + sx * hw, z0 + sz * hw], [pc.x1 + sx * hw, pc.z1 + sz * hw], [pc.x1 - sx * hw, pc.z1 - sz * hw], [x0 - sx * hw, z0 - sz * hw]];
+      const half = pc.type === 'flight' ? R / pc.ns / 2 : 0;
+      ctx.floors.push({ ring, kind: 'stairs', heightAt: (x, z) => y0 + R * clamp(((x - x0) * dx + (z - z0) * dz) / ls, 0, 1) + half });
+    }
+    // level aprons (2 m) straight out from the bottom step and past the top step
+    for (const pad of fl.pads) {
+      const len = Math.hypot(pad.x1 - pad.x0, pad.z1 - pad.z0), k = Math.min(2.2, len), phi = -Math.atan2(pad.dz, pad.dx);
+      const ax = pad.x0 === pad.x1 && pad.z0 === pad.z1 ? pad.x0 : (pad === fl.pads[0] ? pad.x1 - pad.dx * k : pad.x0);
+      const az = pad === fl.pads[0] ? pad.z1 - pad.dz * k : pad.z0;
+      const ab = Math.min(pad.y - 0.8, H(ax, az) - 0.4, H(ax + pad.dx * k, az + pad.dz * k) - 0.4);
+      prof('tread', [[0, ab], [k, ab], [k, pad.y + 0.02], [0, pad.y + 0.02]], w + 0.4, 0, ax, az, phi);
+      { const sx2 = -pad.dz * (w + 0.4) / 2, sz2 = pad.dx * (w + 0.4) / 2, ex = ax + pad.dx * k, ez = az + pad.dz * k, yy = pad.y + 0.02;
+        ctx.floors.push({ ring: [[ax + sx2, az + sz2], [ex + sx2, ez + sz2], [ex - sx2, ez - sz2], [ax - sx2, az - sz2]], kind: 'stairs', heightAt: () => yy }); }
+    }
+    // retaining walls beside the top / bottom landing pads where the ground is higher than the pad
+    for (const pad of fl.pads) {
+      const sx = -pad.dz, sz = pad.dx, len = Math.hypot(pad.x1 - pad.x0, pad.z1 - pad.z0);
+      for (const sg of [-1, 1]) {
+        const line = [], yb = [], yt = [];
+        for (let k = 0; k <= 3; k++) {
+          const t = k / 3, px = pad.x0 + pad.dx * len * t + sx * sg * (hw + 0.12), pz = pad.z0 + pad.dz * len * t + sz * sg * (hw + 0.12);
+          const gs = H(px + sx * sg * 1.6, pz + sz * sg * 1.6);
+          line.push([px, pz]); yb.push(Math.min(pad.y - 0.5, gs - 0.3));
+          yt.push(Math.abs(gs - pad.y) > 0.3 ? Math.max(gs + 0.06, pad.y + 0.1) : yb[k]);
+        }
+        strip('conc', line, yb, yt, 0.12);
+      }
     }
   }
 
   // ============================================================ outdoor underpasses
   function underpass(p) {
-    const { W, yp, S, X, f, ya, yb, ftype, fw, A0, A1, way } = p;
-    const axis = [A0, ...way.pts, A1];
-    const d = dens(axis, 4);
-    const hp = d.map(q => H(q[0], q[1]));
-    const n = normals(d), side = W / 2 + 0.25;
-    // retaining walls (tops follow the surrounding ground)
+    const { W, yp, S, X, f, ya, yb, ftype, fw, A0, A1, F0, F1, yA0, yA1, E, hf } = p;
+    const axis = [A0, F0, F1, A1];
+    const d = dens(axis, 2);
+    // ideal floor profile along the axis (flat in the middle, <=12% ramps)
+    const cs = cum(d), tot = cs[cs.length - 1], r0 = E, r1 = tot - E;
+    const fy = d.map((q, i) => cs[i] < r0 ? yp + (yA0 - yp) * (1 - cs[i] / r0) : cs[i] > r1 ? yp + (yA1 - yp) * ((cs[i] - r1) / E) : yp);
+    const n = normals(d), side = W / 2 + 0.5;
     for (const sg of [-1, 1]) {
       const line = d.map((q, i) => [q[0] + n[i][0] * sg * side, q[1] + n[i][1] * sg * side]);
-      const yb0 = hp.map(h => h - 0.3);
-      const yt = d.map((q, i) => {
-        const o = H(q[0] + n[i][0] * sg * (side + 2.4), q[1] + n[i][1] * sg * (side + 2.4));
-        return Math.max(o + 0.12, hp[i] - 0.3 + (o - hp[i] > 0.3 ? 0 : 0));
-      }).map((t, i) => (t - hp[i] < 0.35 ? yb0[i] : t));
-      strip('wallDark', line, yb0, yt, 0.22);
-      polyColliders(colliders, line, yb0, yt, 0.3);
-      // cap ledge (hides the gap where the banked terrain starts)
-      const cap = d.map((q, i) => [q[0] + n[i][0] * sg * (side + 0.7), q[1] + n[i][1] * sg * (side + 0.7)]);
-      { const idx = []; line.forEach((q, i) => { if (yt[i] - hp[i] > 0.8) idx.push(i); }); const rl = idx.map(i => cap[i]); if (rl.length > 1) railing('metal', rl.map((q, k) => [q[0] - n[idx[k]][0] * sg * 0.55, q[1] - n[idx[k]][1] * sg * 0.55]), idx.map(i => yt[i] + 0.06)); }
-      strip('tread', cap, yt.map(v => v - 0.15), yt.map(v => v + 0.06), 0.8);
+      const yb0 = fy.map(h => h - 0.3);
+      // top = surrounding ground (sampled 2.5 m behind the wall), never below floor
+      const yt = d.map((q, i) => Math.max(H(q[0] + n[i][0] * sg * (side + 2.0), q[1] + n[i][1] * sg * (side + 2.0)) + 0.1, fy[i]));
+      const ytw = yt.map((t, i) => (t - fy[i] < 0.3 ? yb0[i] : t));
+      strip('wallDark', line, yb0, ytw, 0.5);       // 1 m thick solid block: vertical inner face, holds the earth
+      polyColliders(colliders, line, yb0, ytw, 0.55);
+      // handrail along the top of the wall, only over consecutive runs where the wall is tall
+      let run = [];
+      const flush = () => { if (run.length > 1) railing('metal', run.map(i => [line[i][0] - n[i][0] * sg * 0.3, line[i][1] - n[i][1] * sg * 0.3]), run.map(i => ytw[i] + 0.04)); run = []; };
+      for (let i = 0; i < d.length; i++) { if (ytw[i] - fy[i] > 0.8) run.push(i); else flush(); }
+      flush();
     }
-    // path surface through the cut
-    const wd = dens(way.pts, 2.5);
-    strip('path', wd, wd.map(q => H(q[0], q[1]) + 0.01), wd.map(q => H(q[0], q[1]) + 0.07), (way.width || 2.5) / 2 + 0.3);
-    // concrete floor slab under whole deck span so the cut bottom looks finished
-    // deck carrying the feature above
+    // floor slab over the cut (hides any terrain spikes), follows the ideal profile
+    strip('path', d, fy.map(v => v - 0.6), fy.map(v => v + 0.12), W / 2 + 0.2);
+    // deck carrying the rail/road over the opening, at rail level
     const fx = f[0], fz = f[1], x0 = X[0] - fx * S / 2, z0 = X[1] - fz * S / 2, x1 = X[0] + fx * S / 2, z1 = X[1] + fz * S / 2;
     const dw = fw + (ftype === 'path' ? 1.2 : 1.6);
-    deckPiece({ x0, z0, x1, z1, y0: ya, y1: yb, w: dw, th: 0.9, kind: ftype, parapet: ftype !== 'path' ? 'solid' : 'rail', body: 'soffit' });
-    // underside + short side beams look
-    // dark gaps: nothing else
+    deckPiece({ x0, z0, x1, z1, y0: ya, y1: yb, w: dw, th: 0.8, kind: ftype, parapet: ftype !== 'path' ? 'solid' : 'rail', body: 'soffit' });
   }
 
   // Generic deck piece: slab + surface + parapets + floor + colliders. kind: rail | road | path | wood
@@ -501,9 +615,7 @@ export function build(ctx) {
   function feature(f) {
     const mat = f.material === 'limestone' ? 'limestone' : f.material === 'brick' ? 'brick' : 'conc';
     const w = f.width || 2.5;
-    if (f.kind === 'stairs') stairs({ pts: f.pts, width: w, steps: f.steps, rise: f.rise });
-    else if (f.kind === 'ramp') stairs({ pts: f.pts, width: w, rise: f.rise || 0.3, ramp: true });
-    else if (f.kind === 'seating_steps') stairs({ pts: f.pts, width: w, steps: f.steps || 3, rise: (f.steps || 3) * (f.height || 0.4), noRail: true });
+    if (f.kind === 'stairs' || f.kind === 'ramp' || f.kind === 'seating_steps') return; // flights, planned in prepare
     else if (f.kind === 'retaining_wall') barrier({ kind: 'retaining_wall', pts: f.pts, height: f.height || 1.2, mat, thick: (f.width || 0.4) / 2 });
     else if (f.kind === 'planter_wall') barrier({ kind: 'wall', pts: f.pts, height: f.height || 0.6, mat, thick: (f.width || 0.4) / 2 });
     else if (f.kind === 'footbridge') {
@@ -514,7 +626,9 @@ export function build(ctx) {
       for (let i = 0; i < pts.length; i += 2) { const g = H(pts[i][0], pts[i][1]); if (ys[i] - g > 0.4) box('concDark', pts[i][0], (g + ys[i] - 0.4) / 2, pts[i][1], 0.4, ys[i] - 0.4 - g + 0.3, w * 0.8); }
     } else if (f.kind === 'raised_plaza') {
       const ring = f.pts.slice();
-      const top = terrain.maxUnder(ring) + (f.height || 1);
+      let top = terrain.maxUnder(ring) + (f.height || 1);
+      const tops = flights.filter(fl => { const hp = fl.pads[1]; return inRing(hp.x0, hp.z0, ring) || ring.some(q => dist(q, [hp.x0, hp.z0]) < 3.5); }).map(fl => fl.highY);
+      if (tops.length) top = tops.reduce((a, b2) => a + b2, 0) / tops.length;
       const sh = new THREE.Shape(ring.map(([x, z]) => new THREE.Vector2(x, -z)));
       const bot = terrain.minUnder(ring) - 0.5;
       const g = new THREE.ExtrudeGeometry(sh, { depth: top - bot, bevelEnabled: false }); g.rotateX(-Math.PI / 2); g.translate(0, bot, 0);
@@ -572,10 +686,42 @@ export function build(ctx) {
   }
 
   // ============================================================ barriers
-  function barrier(b) {
+  // segments of roads/paths/stairs/underpass cuts that fences and walls must not cross
+  let keepOut = null;
+  function buildKeepOut() {
+    keepOut = [];
+    for (const r of data.roads) {
+      if (!r.pts || r.pts.length < 2 || r.tunnel || r.campusTunnel || r.bridge || r.kind.startsWith('waterway_')) continue;
+      const hwr = Math.max(r.width || (CAR.has(r.kind) ? 6 : 2.5), 2) / 2 - (CAR.has(r.kind) ? 0.3 : 0.1);
+      for (let i = 0; i < r.pts.length - 1; i++) keepOut.push([r.pts[i], r.pts[i + 1], hwr]);
+    }
+    for (const p of plans) {
+      const line = [p.A0, p.F0, p.F1, p.A1];
+      for (let i = 0; i < line.length - 1; i++) keepOut.push([line[i], line[i + 1], p.W / 2 + 0.6]);
+    }
+  }
+  function blockedPt(x, z) {
+    for (const [a, b, hw] of keepOut) {
+      if (x < Math.min(a[0], b[0]) - hw || x > Math.max(a[0], b[0]) + hw || z < Math.min(a[1], b[1]) - hw || z > Math.max(a[1], b[1]) + hw) continue;
+      if (segDist([x, z], a, b) < hw) return true;
+    }
+    return false;
+  }
+  function barrier(b, clipped) {
     if (b.pts.length < 2 || b.kind === 'cliff') return;
     let pts = b.closed ? [...b.pts, b.pts[0]] : b.pts;
     pts = dens(pts, b.kind === 'fence' ? 12 : 6);
+    if (!clipped && (b.kind === 'fence' || b.kind === 'wall')) {
+      if (!keepOut) buildKeepOut();
+      let run = [pts[0]];
+      const ok = (i) => !blockedPt(pts[i][0], pts[i][1]) && !blockedPt((pts[i][0] + pts[i + 1][0]) / 2, (pts[i][1] + pts[i + 1][1]) / 2);
+      for (let i = 0; i < pts.length - 1; i++) {
+        if (ok(i) && !blockedPt(pts[i + 1][0], pts[i + 1][1])) run.push(pts[i + 1]);
+        else { if (run.length > 1) barrier({ ...b, pts: run, closed: false }, true); run = [pts[i + 1]]; }
+      }
+      if (run.length > 1) barrier({ ...b, pts: run, closed: false }, true);
+      return;
+    }
     const g = pts.map(q => H(q[0], q[1]));
     const h = b.height || (b.kind === 'fence' ? 1.8 : b.kind === 'kerb' ? 0.15 : 1.2);
     if (b.kind === 'fence') {

@@ -22,7 +22,28 @@ export function build(ctx) {
   }
   const inAny = (list, x, z) => list.some(({ r, b }) => x >= b[0] && x <= b[1] && z >= b[2] && z <= b[3] && pip(x, z, r));
   const inA6 = (x, z) => x > A6_BOX[0] && x < A6_BOX[1] && z > A6_BOX[2] && z < A6_BOX[3];
-  const ok = (x, z, skipA6) => !inAny(rings, x, z) && !inAny(water, x, z) && !(skipA6 && inA6(x, z));
+  // stair flights: registered floors (stairs/steps/ramp/landing) + 'steps' roads, with a 0.8 m buffer
+  const stairRings = (ctx.floors || []).filter((f) => ['stairs', 'steps', 'ramp', 'landing'].includes(f.kind)).map((f) => ({ r: f.ring, b: bbox(f.ring) }));
+  const stepRoads = data.roads.filter((r) => r.kind === 'steps' && r.pts.length > 1);
+  const segD = (x, z, ax, az, bx, bz) => { const dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz || 1, t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / l2)); return Math.hypot(ax + dx * t - x, az + dz * t - z); };
+  let droppedStairs = 0;
+  function onStairs(x, z) {
+    for (const { r, b } of stairRings) {
+      if (x < b[0] - 0.8 || x > b[1] + 0.8 || z < b[2] - 0.8 || z > b[3] + 0.8) continue;
+      if (pip(x, z, r)) return true;
+      for (let i = 0, j = r.length - 1; i < r.length; j = i++) if (segD(x, z, r[j][0], r[j][1], r[i][0], r[i][1]) < 0.8) return true;
+    }
+    for (const rd of stepRoads) {
+      const lim = (rd.width || 2) / 2 + 0.8;
+      for (let i = 0; i < rd.pts.length - 1; i++) if (segD(x, z, rd.pts[i][0], rd.pts[i][1], rd.pts[i + 1][0], rd.pts[i + 1][1]) < lim) return true;
+    }
+    return false;
+  }
+  const ok = (x, z, skipA6) => {
+    if (inAny(rings, x, z) || inAny(water, x, z) || (skipA6 && inA6(x, z))) return false;
+    if (onStairs(x, z)) { droppedStairs++; return false; }
+    return true;
+  };
 
   // ---- path segments for bench orientation (bucketed grid)
   const segs = new Map(), CS = 25;
@@ -181,6 +202,126 @@ export function build(ctx) {
     root.add(mesh);
     counts.entrance = entr.length; tris += geo.attributes.position.count / 3 * entr.length;
   }
+
+  // ================= Round 4: traffic signals, pedestrian signals, stop signs =================
+  const VEH = new Set(['trunk', 'trunk_link', 'primary', 'primary_link', 'secondary', 'secondary_link', 'tertiary', 'residential', 'unclassified', 'service']);
+  const vroads = data.roads.filter((r) => VEH.has(r.kind) && !r.bridge && r.pts.length > 1 && !r.campusTunnel);
+  const POLE = 0x2c2e32, YEL = 0xe8b820;
+  function vquad(w, h, x, y, z, col) { const g = new THREE.PlaneGeometry(w, h); g.rotateY(Math.PI); g.translate(x, y, z); return paint(g, col); }
+  function disc(r, seg, x, y, z, col, flip) { const g = new THREE.CircleGeometry(r, seg); if (flip) g.rotateY(Math.PI); g.translate(x, y, z); return paint(g, col); }
+  function sigHead(x) {
+    return [box(0.38, 1.05, 0.3, x, 4.28, 0, POLE), vquad(0.66, 1.36, x, 4.8, -0.05, YEL), vquad(0.58, 1.28, x, 4.8, -0.06, 0x16171a)];
+  }
+  function sigLights(x) {
+    return [disc(0.12, 6, x, 5.13, -0.16, 0xff3b2a, true), disc(0.12, 6, x, 4.8, -0.16, 0xffb81c, true), disc(0.12, 6, x, 4.47, -0.16, 0x2bd96a, true)];
+  }
+  const mats2 = { lit: new THREE.MeshBasicMaterial({ vertexColors: true }) };
+  const R4 = {
+    sig: () => merge([tube(0.07, 0.09, 5.5, 0, POLE), box(6, 0.14, 0.14, 3, 5.33, 0, POLE), ...sigHead(2.2), ...sigHead(4.6)]),
+    sigL: () => merge([...sigLights(2.2), ...sigLights(4.6)]),
+    ped: () => merge([tube(0.06, 0.07, 2.9, 0, POLE), box(0.4, 0.45, 0.2, 0, 2.55, 0, POLE), box(0.1, 0.14, 0.08, 0, 1.1, -0.08, YEL)]),
+    pedL: () => merge([disc(0.13, 6, 0, 2.55, -0.11, 0xff6a1a, true)]),
+    stop: () => merge([tube(0.035, 0.035, 2.3, 0, 0x888d93), disc(0.34, 8, 0, 2.05, 0.05, 0xf2f2f2), disc(0.29, 8, 0, 2.05, 0.055, 0xc4161c), disc(0.34, 8, 0, 2.05, 0.04, 0x777b80, true)]),
+  };
+  function mkInst(name, list, material) {
+    if (!list.length) return;
+    const geo = R4[name]();
+    const mesh = new THREE.InstancedMesh(geo, material, list.length);
+    list.forEach(([x, z, yaw], i) => {
+      dummy.position.set(x, H(x, z) + 0.04, z); dummy.rotation.set(0, yaw, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
+      mesh.setMatrixAt(i, dummy.matrix);
+    });
+    mesh.frustumCulled = false; root.add(mesh);
+    tris += geo.attributes.position.count / 3 * list.length;
+  }
+  const faceYaw = (fx, fz) => Math.atan2(-fx, -fz); // local -z faces (fx,fz)
+  // nearest point on road polyline: {d, i, t, px, pz, dx, dz} (unit tangent)
+  function nearestOn(r, x, z) {
+    let best = null;
+    for (let i = 0; i < r.pts.length - 1; i++) {
+      const [ax, az] = r.pts[i], [bx, bz] = r.pts[i + 1], dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz || 1;
+      const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / l2));
+      const px = ax + dx * t, pz = az + dz * t, d = Math.hypot(px - x, pz - z);
+      if (!best || d < best.d) { const l = Math.sqrt(l2); best = { d, i, t, px, pz, dx: dx / l, dz: dz / l }; }
+    }
+    return best;
+  }
+  const sigList = [], sigLit = [], pedList = [], stopList = [];
+  const wOf = (r) => r.width || 7;
+  // walk along road from nearest point in direction sgn for dist metres; returns unit direction away from S
+  function dirAlong(r, near, sgn, dist) {
+    const pts = r.pts; let px = near.px, pz = near.pz, i = near.i, acc = 0, ex = px, ez = pz;
+    if (sgn > 0) { for (let k = i + 1; k < pts.length && acc < dist; k++) { acc += Math.hypot(pts[k][0] - ex, pts[k][1] - ez); ex = pts[k][0]; ez = pts[k][1]; } }
+    else { for (let k = i; k >= 0 && acc < dist; k--) { acc += Math.hypot(pts[k][0] - ex, pts[k][1] - ez); ex = pts[k][0]; ez = pts[k][1]; } }
+    if (acc < 6) return null;
+    const l = Math.hypot(ex - near.px, ez - near.pz) || 1;
+    return [(ex - near.px) / l, (ez - near.pz) / l, wOf(r)];
+  }
+  for (const [sx, sz] of pts.signal || []) {
+    const apps = [];
+    for (const r of vroads) {
+      const n = nearestOn(r, sx, sz);
+      if (n.d > 10) continue;
+      for (const sgn of [1, -1]) {
+        const a = dirAlong(r, n, sgn, 15);
+        if (a && !apps.some((o) => o[0] * a[0] + o[1] * a[1] > 0.9)) apps.push(a);
+      }
+    }
+    const cw = apps.length ? apps.reduce((s, a) => s + a[2], 0) / apps.length : 7;
+    for (const [ax, az, w] of apps) {
+      const rx = az, rz = -ax; // right-hand side of vehicles heading -a
+      const x = sx + ax * (cw / 2 + 1.5) + rx * (w / 2 + 1.0), z = sz + az * (cw / 2 + 1.5) + rz * (w / 2 + 1.0);
+      if (!ok(x, z)) continue;
+      const armYaw = Math.atan2(-ax, -az); // local +x -> (-az, ax)  [cos=-az, -sin=ax]
+      sigList.push([x, z, armYaw]); colliders.addCircle(x, z, 0.2);
+    }
+  }
+  counts.signalPoles = sigList.length;
+  for (const [px, pz] of pts.pedsignal || []) {
+    let best = null, br = null;
+    for (const r of vroads) { const n = nearestOn(r, px, pz); if (n.d < 15 && (!best || n.d < best.d)) { best = n; br = r; } }
+    if (!best) continue;
+    const nx = -best.dz, nz = best.dx, w = wOf(br);
+    for (const s of [1, -1]) {
+      const x = best.px + nx * s * (w / 2 + 0.8), z = best.pz + nz * s * (w / 2 + 0.8);
+      if (!ok(x, z)) continue;
+      pedList.push([x, z, faceYaw(-nx * s, -nz * s)]); colliders.addCircle(x, z, 0.15);
+    }
+  }
+  counts.pedPoles = pedList.length;
+  for (const [px, pz] of pts.stop || []) {
+    const cands = [];
+    for (const r of vroads) {
+      const n = nearestOn(r, px, pz);
+      if (n.d > 4) continue;
+      const end0 = Math.hypot(r.pts[0][0] - px, r.pts[0][1] - pz) < 5, end1 = Math.hypot(r.pts[r.pts.length - 1][0] - px, r.pts[r.pts.length - 1][1] - pz) < 5;
+      cands.push({ r, n, end0, end1 });
+    }
+    if (!cands.length) continue;
+    // nearest-road-is-a-footway nodes are skipped
+    let fd = 1e9; for (const r of data.roads) if (!VEH.has(r.kind) && ['footway', 'path', 'steps', 'cycleway', 'corridor'].includes(r.kind)) fd = Math.min(fd, nearestOn(r, px, pz).d);
+    if (fd < Math.min(...cands.map((c) => c.n.d)) - 0.5) continue;
+    const ends = cands.filter((c) => c.end0 || c.end1);
+    for (const c of (ends.length ? ends : [cands[0]]).slice(0, 2)) {
+      const r = c.r; let ax, az;
+      if (c.end0 || c.end1) {
+        const k = c.end0 ? Math.min(1, r.pts.length - 1) : r.pts.length - 2, o = c.end0 ? r.pts[0] : r.pts[r.pts.length - 1];
+        let ex = r.pts[k][0], ez = r.pts[k][1];
+        if (Math.hypot(ex - o[0], ez - o[1]) < 3 && r.pts.length > 2) { const k2 = c.end0 ? 2 : r.pts.length - 3; ex = r.pts[Math.max(0, k2)][0]; ez = r.pts[Math.max(0, k2)][1]; }
+        const l = Math.hypot(ex - o[0], ez - o[1]) || 1; ax = (ex - o[0]) / l; az = (ez - o[1]) / l;
+      } else { ax = c.n.dx; az = c.n.dz; }
+      const w = wOf(r), rx = az, rz = -ax;
+      const x = px + ax * 4 + rx * (w / 2 + 1), z = pz + az * 4 + rz * (w / 2 + 1);
+      if (!ok(x, z)) continue;
+      stopList.push([x, z, Math.atan2(ax, az)]); colliders.addCircle(x, z, 0.1);
+    }
+  }
+  counts.stopSigns = stopList.length;
+  mkInst('sig', sigList, mat); mkInst('sigL', sigList, mats2.lit);
+  mkInst('ped', pedList, mat); mkInst('pedL', pedList, mats2.lit);
+  mkInst('stop', stopList, mat);
+  ctx.signalSpots = sigList.map(([x, z, y]) => [x, z]);
+  counts.droppedOnStairs = droppedStairs; counts.stairFloors = stairRings.length;
   counts.triangles = Math.round(tris);
   if (new URLSearchParams(location.search).has('stats')) console.log('[props stats]', JSON.stringify(counts));
   ctx.propsTriangles = counts.triangles;

@@ -75,6 +75,14 @@ async function boot() {
   ctx.data = await res.json();
   loadmsg.textContent = 'Loading terrain…';
   ctx.terrain = await loadTerrain('data/terrain.json');
+  // Round 4: grade roads (level across, smoothed along) before modules flatten/carve. Wide ways only: the grid is 4 m.
+  const GRADE = /^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|service|living_street|pedestrian)(_link)?$/;
+  for (const r of ctx.data.roads) {
+    if (GRADE.test(r.kind) && !r.bridge && !r.tunnelKind && !(r.layer && r.layer !== 0)) ctx.terrain.gradeRoad(r.pts, r.width + 2);
+  }
+  for (const r of ctx.data.rail || []) {
+    if (!r.bridge && !r.tunnel && !(r.layer && r.layer !== 0) && r.pts) ctx.terrain.gradeRoad(r.pts, 8, 6);
+  }
   ctx.claimed = new Set();
   for (const p of ['./landmarks/core.js', './landmarks/east.js']) {
     try { (await import(p)).claims?.forEach(c => ctx.claimed.add(c)); } catch (e) { reportError(p, e); }

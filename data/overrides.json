@@ -150,9 +150,9 @@
   },
   "Health Sciences Building": {
     "material": "metal",
-    "colour": "#d9dde0",
+    "colour": "#eeece6",
     "roofColour": "#5a5d60",
-    "windows": "punched"
+    "windows": "fins"
   },
   "Azrieli Theatre": {
     "material": "brick",

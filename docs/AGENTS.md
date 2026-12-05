@@ -43,3 +43,22 @@ when looking down; player stands at exactly ground + 1.7 m on the library hill.
   in briefs alone: main.js now warns (console + red banner) when a `?cam=` position is inside a building.
 - Agents that were given one concrete, checkable instruction (A1, A6) followed it; A4's photo-comparison item was
   ignored twice. Next time make it a required deliverable (a named screenshot pair), not advice.
+
+## Round 4 evaluation (user walk-through fixes; orchestrator checked every result in the browser)
+Integration so far: 76 draw calls, ~710k triangles, no console errors.
+
+| Agent | Round 4 grade | Followed last brief? | Notes / next brief must include |
+|---|---|---|---|
+| A2 | A- (up from B+) | Yes: perf read reported, cameras from A9's position, used 1 of 2 shots | Health Sci needed a second pass (first read as ribbons). Next: compare the after shot to the photo yourself before reporting |
+| A3 | A- (up from B-) | Yes: before/after pair via a `?nokerb` switch, per-mesh triangle table | Broke ground.js mid-edit (redeclared `bridges`) while 5 agents were screenshotting. Next: run `node --check` before saving partial edits |
+| A6 | A- | Yes: 2 photos, before/after pair, logged a Request to A11 for shared stairs | Used a serif "CARLETON UNIVERSITY" sign resembling the wordmark (orchestrator replaced it with plain sans). Next: no Carleton logo or wordmark lettering, ever |
+| A7 | B+ (down from A-) | Partly: cameras good; **no before/after pair and no perf numbers in the first pass**, delivered on the second | Passage first had grass, a navy road and a black soffit inside. Next: shoot "before" first, every time |
+| A9 | B+ (down from A-) | Partly: cameras outside buildings, specific findings; reviewed 2 of 5 stair flights | One shot timed out and was not retried. Next: if a shot fails, use the browser pane instead |
+| A10 | A | Yes: confidence on every fact, said clearly where no source exists, no Google scraping | — |
+| A11 | B (down from A) | Partly: underpasses fixed well on the second try | Stalled once (10 min). Stairs took 3 passes: the "lift 0.4 m" patch hid the root cause (carve to exact pitch). Next: give a measured acceptance test, not a design count ("46 flights rebuilt") |
+| A12 | A | Yes: close-up of the hero prop, budget met, counted dropped props | — |
+
+### Orchestrator lessons (round 4)
+- Asking for a **before/after pair** worked whenever the agent shot "before" first; two agents overwrote code before shooting. Phrase it as step 1 of the task.
+- My own eye-level spot checks caught the two worst problems (underpass V-trough, buried stairs) that the owners' reports called "done". Keep doing a personal check of every user-named item before shipping.
+- Measured acceptance tests (cross-slope % for roads, buried-tread count for stairs) beat screenshots for "is it fixed everywhere".

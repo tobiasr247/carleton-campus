@@ -17,8 +17,8 @@
   node["entrance"](45.3790,-75.7045,45.3930,-75.6850);
   node["amenity"~"bench|bicycle_parking|waste_basket|drinking_water"](45.3790,-75.7045,45.3930,-75.6850);
   node["leisure"="picnic_table"](45.3790,-75.7045,45.3930,-75.6850);
-  node["highway"~"street_lamp|crossing|elevator"](45.3790,-75.7045,45.3930,-75.6850);
-  node["barrier"~"bollard|gate"](45.3790,-75.7045,45.3930,-75.6850);
+  node["highway"~"street_lamp|crossing|elevator|traffic_signals|stop|give_way"](45.3790,-75.7045,45.3930,-75.6850);
+  node["barrier"~"bollard|gate|kerb"](45.3790,-75.7045,45.3930,-75.6850);
   node["natural"="tree"](45.3790,-75.7045,45.3930,-75.6850);
 );
 out body;
