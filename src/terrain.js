@@ -113,7 +113,23 @@ export async function loadTerrain(url = 'data/terrain.json') {
       h[i * nx + j] = h[i * nx + j] * (1 - s) + profAt(along) * s;
     }
   }
-  return { heightAt, minUnder, maxUnder, flatten, carveLine, gradeRoad, datum: t.datum, cell, bounds: { x0, z0, x1: x0 + (nx - 1) * cell, z1: z0 + (nz - 1) * cell } };
+  // Lower-only: every grid node within width/2 + margin of segment a->b is pushed down to at most the line y0->y1.
+  // Never raises anything, so it can't bury a neighbour. margin >= cell*sqrt2 makes bilinear samples on the strip obey it.
+  function lowerBelow(ax, az, bx, bz, width, y0, y1, margin = cell * 1.45, skip = null) {
+    const reach = width / 2 + margin, dx = bx - ax, dz = bz - az, L2 = dx * dx + dz * dz || 1;
+    const j0 = Math.max(0, Math.floor((Math.min(ax, bx) - reach - x0) / cell)), j1 = Math.min(nx - 1, Math.ceil((Math.max(ax, bx) + reach - x0) / cell));
+    const i0 = Math.max(0, Math.floor((Math.min(az, bz) - reach - z0) / cell)), i1 = Math.min(nz - 1, Math.ceil((Math.max(az, bz) + reach - z0) / cell));
+    for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
+      const x = x0 + j * cell, z = z0 + i * cell;
+      const tu = ((x - ax) * dx + (z - az) * dz) / L2, t = Math.max(0, Math.min(1, tu));
+      if (Math.hypot(x - ax - dx * t, z - az - dz * t) > reach) continue;
+      if (skip === 'sides' && (tu < 0 || tu > 1)) continue; // beside the segment only, never past its ends
+      else if (typeof skip === 'function' && skip(x, z)) continue;
+      const k = i * nx + j, y = y0 + (y1 - y0) * t;
+      if (h[k] > y) h[k] = y;
+    }
+  }
+  return { heightAt, minUnder, maxUnder, flatten, carveLine, gradeRoad, lowerBelow, datum: t.datum, cell, bounds: { x0, z0, x1: x0 + (nx - 1) * cell, z1: z0 + (nz - 1) * cell } };
 }
 
 export function inside(x, z, r) {

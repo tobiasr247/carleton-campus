@@ -62,3 +62,11 @@ Integration so far: 76 draw calls, ~710k triangles, no console errors.
 - Asking for a **before/after pair** worked whenever the agent shot "before" first; two agents overwrote code before shooting. Phrase it as step 1 of the task.
 - My own eye-level spot checks caught the two worst problems (underpass V-trough, buried stairs) that the owners' reports called "done". Keep doing a personal check of every user-named item before shipping.
 - Measured acceptance tests (cross-slope % for roads, buried-tread count for stairs) beat screenshots for "is it fixed everywhere".
+
+### Round 4b (stairs follow-up)
+- A11 cut buried tread samples 41 -> 39 and fixed most floating aprons (30 -> 6 over 0.2 m), but stopped at a "best
+  compromise" without finding the cause. The orchestrator found it: chained OSM flights were planned independently, so
+  touching ends disagreed by up to 1.8 m (Tory cluster). Fix: `reconcileFlights` (touching ends share one height) +
+  a lateral-only `terrain.lowerBelow` pass. Result: 18 buried samples (11 on one small canal-lock flight), aprons mild.
+- Lesson: when an agent reports a trade-off it can't beat, look at the data before accepting it; the trade-off was a
+  symptom of inconsistent input, not of the grid.

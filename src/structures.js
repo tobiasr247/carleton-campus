@@ -152,7 +152,11 @@ function planFlight(ctx, spec) {
   let lowY = H(lo[0], lo[1]);
   const dhT = H(hi0[0], hi0[1]) - lowY;
   let rise = spec.rise ? Math.abs(spec.rise) : ramp ? clamp(Math.abs(dhT), 0.3, 0.6) : n * 0.17;
-  if (!spec.rise && !ramp) { const r = dhT / n; if (r >= 0.12 && r <= 0.25) rise = dhT; }
+  if (!spec.rise && !ramp) {
+    const r = dhT / n;
+    if (r >= 0.12 && r <= 0.25) rise = dhT;
+    else if (dhT < 0.6 * rise && bldDist(ctx.data, hi0) > 15) rise = Math.max(dhT + 0.3, n * 0.12); // not at a building: cap near the terrain difference
+  }
   if (spec.topY) lowY = spec.topY - rise;
   else if (spec.rise && Math.abs(dhT) < 0.5 * rise) lowY = H(hi0[0], hi0[1]) - rise; // photo features: the high end is the fixed landing (e.g. library 17.7)
   // make sure treads are walkable depth: lengthen the high end into the hill if needed
@@ -195,6 +199,86 @@ function planFlight(ctx, spec) {
   flights.push({ id: spec.id, pieces, pads, w, covered: !!spec.covered, noRail: !!spec.noRail, lowY, highY, rise, preMismatch: mism });
 }
 
+// Carve all flights: aprons first, then corridors 0.5 m below the pitch (highest first), then verify and deepen where
+// the ground still covers a tread; finish by levelling the top apron pad so the path arrives on the ground.
+function flightOvershoot(H, fl, pc) {
+  let worst = 0; const hw = fl.w / 2;
+  const L = Math.hypot(pc.x1 - pc.x0, pc.z1 - pc.z0) || 1, dx = (pc.x1 - pc.x0) / L, dz = (pc.z1 - pc.z0) / L, sx = -dz, sz = dx;
+  for (const t of [0.1, 0.25, 0.4, 0.5, 0.6, 0.75, 0.9]) for (const o of [-hw, 0, hw]) {
+    const e = H(pc.x0 + dx * L * t + sx * o, pc.z0 + dz * L * t + sz * o) - (pc.y0 + (pc.y1 - pc.y0) * t - 0.05);
+    if (e > worst) worst = e;
+  }
+  return worst;
+}
+function carveFlights(ctx) {
+  const T = ctx.terrain, H = T.heightAt;
+  const all = [];
+  for (const fl of flights) for (const pc of fl.pieces) { pc.extra = 0; if (pc.type !== 'landing') all.push([fl, pc]); }
+  all.sort((A, B) => Math.max(B[1].y0, B[1].y1) - Math.max(A[1].y0, A[1].y1)); // highest first: lower carves only deepen
+  const padCarve = () => {
+    for (const fl of flights) {
+      const [lo, hi] = fl.pads;
+      T.carveLine([[hi.x0 + hi.dx * 3.0, hi.z0 + hi.dz * 3.0], [hi.x0 + hi.dx * 7.5, hi.z0 + hi.dz * 7.5]], Math.max(fl.w + 2.5, 5), hi.y, hi.y, 0.5);
+      T.carveLine([[lo.x1 - lo.dx * 6.5, lo.z1 - lo.dz * 6.5], [lo.x1 - lo.dx * 2.5, lo.z1 - lo.dz * 2.5]], Math.max(fl.w + 1, 3.6), lo.y, lo.y, 0.5);
+    }
+  };
+  const corridors = () => { for (const [fl, pc] of all) T.carveLine([[pc.x0, pc.z0], [pc.x1, pc.z1]], Math.max(fl.w + 6, 10), pc.y0 - 0.5 - pc.extra, pc.y1 - 0.5 - pc.extra, 4); };
+  const corridorsFor = (list) => { for (const [fl, pc] of list) T.carveLine([[pc.x0, pc.z0], [pc.x1, pc.z1]], Math.max(fl.w + 6, 10), pc.y0 - 0.5 - pc.extra, pc.y1 - 0.5 - pc.extra, 4); };
+  corridors();
+  for (let it = 0; it < 3; it++) {
+    padCarve();
+    const buried = [];
+    for (const [fl, pc] of all) { const o = flightOvershoot(H, fl, pc); if (o > 0) { pc.extra = Math.min(pc.extra + o + 0.1, 0.9); buried.push([fl, pc]); } }
+    if (!buried.length) break;
+    corridors();
+  }
+  padCarve();
+  // final repair: pads are in; deepen only still-buried pieces (never touches the pads of unaffected flights much)
+  for (let it = 0; it < 4; it++) {
+    const buried = [];
+    for (const [fl, pc] of all) { const o = flightOvershoot(H, fl, pc); if (o > 0) { pc.extra = Math.min(pc.extra + o + 0.1, 0.9); buried.push([fl, pc]); } }
+    if (!buried.length) break;
+    corridorsFor(buried);
+  }
+  padCarve(); // the ground beyond each top/bottom apron meets it exactly (blend 0.5, starts 2.5 m out, never reaches the treads)
+  // Orchestrator (round 4b): lower-only guarantee. Pad blends on the 4 m grid can refill a neighbour's treads; this pass can
+  // only push ground DOWN under each flight (to 0.15 m below the treads), so it cannot bury anything else.
+  // Skips ground on OTHER flights' landing pads, so a lower neighbour can't sink someone else's landing.
+  for (const [fl, pc] of all) T.lowerBelow(pc.x0, pc.z0, pc.x1, pc.z1, fl.w, pc.y0 - 0.15, pc.y1 - 0.15, undefined, 'sides');
+  let bad = 0; for (const [fl, pc] of all) if (flightOvershoot(H, fl, pc) > 0) bad++;
+  flightStats.buriedPieces = bad;
+}
+
+
+// Orchestrator (round 4b): flights that meet at a shared end must agree on its height. Planned one by one, chained OSM
+// flights (e.g. the Tory cluster) put a 17.5 m landing on top of a 15.7 m one. For each pair of touching ends, shift
+// whichever flight fits the terrain worse so the ends match (flights are rigid: rise and step count are kept).
+function shiftFlight(fl, d) {
+  for (const pc of fl.pieces) { pc.y0 += d; pc.y1 += d; }
+  for (const p of fl.pads) p.y += d;
+  fl.lowY += d; fl.highY += d;
+}
+function reconcileFlights(ctx) {
+  const H = ctx.terrain.heightAt;
+  const ends = (fl) => [{ fl, k: 0, x: fl.pads[0].x1, z: fl.pads[0].z1 }, { fl, k: 1, x: fl.pads[1].x0, z: fl.pads[1].z0 }];
+  const misfit = (fl, d) => Math.abs(fl.lowY + d - H(fl.pads[0].x0, fl.pads[0].z0)) + Math.abs(fl.highY + d - H(fl.pads[1].x1, fl.pads[1].z1));
+  const fixed = new Set(flights.filter(f => typeof f.id === 'string')); // photo features (fixed tops, e.g. library ramp) stay put
+  for (let pass = 0; pass < 3; pass++) {
+    const E = flights.flatMap(ends);
+    for (let i = 0; i < E.length; i++) for (let j = i + 1; j < E.length; j++) {
+      const a = E[i], b = E[j];
+      if (a.fl === b.fl || Math.hypot(a.x - b.x, a.z - b.z) > 2.5) continue;
+      const ya = a.k ? a.fl.highY : a.fl.lowY, yb = b.k ? b.fl.highY : b.fl.lowY, d = ya - yb;
+      if (Math.abs(d) < 0.05) continue;
+      // move b up by d, or a down by d; never move a flight already pinned by an earlier junction if avoidable
+      const costB = misfit(b.fl, d) + (fixed.has(b.fl) ? 100 : 0), costA = misfit(a.fl, -d) + (fixed.has(a.fl) ? 100 : 0);
+      if (costB <= costA) { shiftFlight(b.fl, d); fixed.add(b.fl); } else { shiftFlight(a.fl, -d); fixed.add(a.fl); }
+      fixed.add(a.fl); fixed.add(b.fl);
+      flightStats.reconciled = (flightStats.reconciled || 0) + 1;
+    }
+  }
+}
+
 let feats = [];
 const skipped = [];
 export async function prepare(ctx) {
@@ -206,15 +290,8 @@ export async function prepare(ctx) {
     if (res.ok) feats = (await res.json()).features || [];
   } catch (e) { /* features.json optional */ }
   try { prepareFeatures(ctx); } catch (e) { console.warn('structures features prepare', e); }
-  try { // carve every flight corridor 0.5 m BELOW the pitch (wide blend), then re-flatten all aprons to exact end heights
-    for (const fl of flights) for (const pd of fl.pads)
-      { const sh = pd === fl.pads[1] ? 1.5 : -1.5; ctx.terrain.carveLine([[pd.x0 + pd.dx * sh, pd.z0 + pd.dz * sh], [pd.x1 + pd.dx * sh, pd.z1 + pd.dz * sh]], 4, pd.y, pd.y, 0.5); }
-    // highest pieces first, so a lower piece's carve can only deepen (never refill) the ground beside a higher one
-    const all = [];
-    for (const fl of flights) for (const pc of fl.pieces) all.push([fl, pc]);
-    all.sort((A, B) => Math.max(B[1].y0, B[1].y1) - Math.max(A[1].y0, A[1].y1));
-    for (const [fl, pc] of all) ctx.terrain.carveLine([[pc.x0, pc.z0], [pc.x1, pc.z1]], Math.max(fl.w + 6, 10), pc.y0 - 0.5, pc.y1 - 0.5, 4); // 4 m grid: corridor must span whole cells
-  } catch (e) { console.warn('structures flights carve', e); }
+  try { reconcileFlights(ctx); } catch (e) { console.warn('structures flights reconcile', e); }
+  try { carveFlights(ctx); } catch (e) { console.warn('structures flights carve', e); }
   ctx.structures = { plans, feats, skipped, flights, flightStats }; // debug / other modules
 }
 
