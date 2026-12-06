@@ -81,3 +81,9 @@ they found; debug modes that change gameplay don't belong in a shipped game.
 ## Round 6 (2026-12-06): lidar ground, bridges, lamps, detail spike
 Grades: A2 A- (detail at ~0 cost; few doors placed; over shot cap) · A6 A- (lidar-derived plaza, trench removed; not walked) · A11 B+ (bridges fitted to lidar and walked; station needed a re-brief; misattributed the floating fill) · A12 A (0 lamps in ribbons, City lights merged).
 Orchestrator lessons: give agents the data first (lidar, surveyed lights) — most "looks wrong" issues were wrong inputs; raycast an artifact to find its owner before re-briefing.
+
+### Round 6b (orchestrator only)
+Locks, AT bridge and rail bridge fixed by the orchestrator. Lessons: (1) a "stuck" walker can be a transient frame stall; check
+colliders before fixing anything; (2) walk *past* a bridge end: the rail deck was fine at its own ends but dove into a lidar
+hole at the abutment, which only showed as a 12 % rail grade; (3) an embankment fill must be checked against paths passing
+under the bridge end (the first fill raised the river pathway 4 m).

@@ -3,6 +3,7 @@
 // prepare(): carves underpass cuts into the terrain. build(): merged geometry (a few materials), floors, colliders.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { LOCK_WAYS, LOCK_STEPS } from './locks.js'; // Hartwells gate walkways + their steps: locks.js
 
 const COLORS = { conc: '#bdbab2', concDark: '#a39f97', metal: '#2e3135', wood: '#8b6b46', asphalt: '#3d3f43', ballast: '#8a857d', steel: '#454c55', path: '#b2afa8', tread: '#c9c5bc', riser: '#8f8b84', soffit: '#4b4c50', wallDark: '#b9b5aa', stone: '#8e8a82', limestone: '#c9c2b0', brick: '#9a5a45' };
 const CAR = new Set(['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'unclassified', 'residential', 'service', 'trunk_link', 'primary_link', 'secondary_link', 'tertiary_link', 'living_street']);
@@ -333,6 +334,7 @@ function planStairs(ctx) {
   for (const r of ctx.data.roads) {
     if (r.kind !== 'steps' || r.campusTunnel || r.tunnel) continue;
     if (r.id === 282079591) continue; // A6 owns the MacOdrum entrance steps
+    if (LOCK_STEPS.has(r.id)) continue; // steps onto the Hartwells gate walkways: locks.js
     if (r.id === 29570485 && !noStation) continue;  // Nicol stairs into the station underpass: planStation()
     const p = r.pts[0]; if (Math.abs(p[0]) > 700 || Math.abs(p[1]) > 800) continue; // off campus
     planFlight(ctx, { id: r.id, pts: r.pts, width: r.width, steps: r.steps, incline: r.incline, covered: r.covered });
@@ -498,6 +500,13 @@ function unit(a, b) { const L = dist(a, b) || 1; return [(b[0] - a[0]) / L, (b[1
 // real clearance over the DTM, else the deck falls back to a straight line between the end ground heights.
 const KEEP_BRIDGES = new Set([130298110, 304600802, 1331404969]); // Campus Ave bridge: the user likes it, unchanged
 const bridgeReport = [];
+// Bridges built after the 2020 lidar: deck ends set to their approach paths (abutment fill), cambered span.
+// 1119504204 Rideau River Active Transportation Bridge (opened 2024, 65 m steel): approach cycleways at 3.5-3.6 m (south,
+// Vincent Massey Park) and 4.7-4.9 m (north, Carleton); river 1.8 m. OSM's way starts at the water's edge (2.3 m).
+// ends: approach ground height per end (null = keep), fill: embankment length beyond each end (default 6 m)
+// 43932582 O-Train over the Rideau: the DTM drops to 6 m at the south abutment (bridge removed by the lidar ground filter),
+// which made the deck dive 3.7 m (12 % grade) and the approach track dip in a V; real track is level at ~12 m to 76735454.
+const BRIDGE_OVERRIDE = { 1119504204: { ends: [3.6, 4.8], camber: 1.2 }, 43932582: { ends: [12.0, null], fill: [24, 0], back: -1, blend: 2 } }; // back/blend: keep the fill off the Rideau River Eastern Pathway passing under the south end
 function solveLin(A, b) {
   const n = b.length;
   for (let i = 0; i < n; i++) {
@@ -579,7 +588,8 @@ function bridgeProfile(r, type, H, surface) {
       ys[i] = y;
     }
   } else {
-    for (let i = 0; i < pts.length; i++) ys[i] = Math.max(e0 + (e1 - e0) * s[i] / L, H(pts[i][0], pts[i][1]) + 0.05);
+    const cam = BRIDGE_OVERRIDE[r.id]?.camber || 0;
+    for (let i = 0; i < pts.length; i++) { const t = s[i] / L; ys[i] = Math.max(e0 + (e1 - e0) * t + cam * 4 * t * (1 - t), H(pts[i][0], pts[i][1]) + 0.05); }
   }
   ys[0] = e0; ys[pts.length - 1] = e1;
   return { pts, s, L, ys, lid, e0, e1, blend, off: OFF };
@@ -591,7 +601,13 @@ function prepareBridges(ctx) {
   const ways = [...data.roads.filter(r => r.bridge && !r.kind.startsWith('waterway_') && r.kind !== 'steps' && !r.campusTunnel && r.pts.length >= 2).map(r => [r, 'road']),
     ...data.rail.filter(r => r.bridge && r.pts.length >= 2).map(r => [r, 'rail'])];
   for (const [r, type] of ways) {
-    if (KEEP_BRIDGES.has(r.id)) continue;
+    if (KEEP_BRIDGES.has(r.id) || LOCK_WAYS.has(r.id)) continue;
+    const ov = BRIDGE_OVERRIDE[r.id];
+    if (ov) for (const end of [0, 1]) { // abutment fill: the approach ground meets the deck end
+      if (ov.ends[end] == null) continue;
+      const p = end ? r.pts[r.pts.length - 1] : r.pts[0], q = end ? r.pts[r.pts.length - 2] : r.pts[1], u = unit(q, p), F = ov.fill?.[end] || 6;
+      terrain.carveLine([[p[0] + u[0] * F, p[1] + u[1] * F], [p[0] - u[0] * (ov.back ?? 1.5), p[1] - u[1] * (ov.back ?? 1.5)]], (r.width || 3) + 3, ov.ends[end], ov.ends[end], ov.blend ?? 4);
+    }
     const P = bridgeProfile(r, type, H, ctx.surface), { kind, w } = bridgeDims(r, type), thick = bridgeThick(kind, type, P.L);
     let lowered = 0;
     if (P.lid.ok) {
@@ -888,6 +904,7 @@ export function build(ctx) {
   // ============================================================ bridges (road / foot / rail)
   // Round 6: lidar-fitted deck + edge girders + abutments + piers. The Campus Ave bridge keeps bridgeKeep (unchanged).
   function bridge(r, type) {
+    if (LOCK_WAYS.has(r.id)) return; // Hartwells gate walkways: locks.js
     if (KEEP_BRIDGES.has(r.id)) return bridgeKeep(r, type);
     const P = bridgeProfile(r, type, H, ctx.surface), { pts, s, ys, L } = P, { kind, w } = bridgeDims(r, type);
     if (L < 3) return;

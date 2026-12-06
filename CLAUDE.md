@@ -42,6 +42,7 @@ grid kept in data/ottawa/terrain_contour.json; `--contours` rebuilds it). After 
 2 m (ground.js adaptive core mesh). `ctx.surface` = data/surface.json (lidar DSM deck heights per bridge way id:
 {s:[arc m], y:[deck y]}, tree canopy and post-2020 bridges make it noisy: fit robustly), `ctx.streetlights` =
 data/streetlights.json (City of Ottawa lights [x,z,poleH,head,poleType,lightType]). Credit OGL-Canada stays in index.html.
+Round 6b: **Hartwells Locks** are built by `src/locks.js` (orchestrator): stepped stone chamber walls (lower 13.0 / upper 16.15 m), gates with walkways, chamber water; it exports `LOCK_AREA`/`LOCK_WAYS`/`LOCK_STEPS`, which ground.js and structures.js skip. main.js runs an `afterPrepare(ctx)` hook on every module after all prepares and before `terrain.finalize` (locks.js re-cuts its chambers there). structures.js `BRIDGE_OVERRIDE[id]` = {ends:[y|null,y|null], fill, back, blend, camber} pins approach ground (Rideau AT bridge 1119504204, O-Train bridge 43932582). `ctx.player.face(yaw)` turns without re-seating (tests).
 Signs/lettering: plain sans-serif only, never Carleton logo or wordmark-style serif lettering. Scorecard: docs/AGENTS.md.
 
 ## Coordinates & data (data/campus.json)
@@ -100,7 +101,7 @@ Signs/lettering: plain sans-serif only, never Carleton logo or wordmark-style se
 | src/ui.js | A8 HUD/minimap/labels |
 | src/structures.js (stairs, footbridges, outdoor underpasses, rail bridge/portals, walls, fences) | A11 structures |
 | src/props.js (lamps, benches, bins, bike racks, picnic tables, bollards, gates) | A12 street furniture |
-| src/terrain.js, tools/terrain.py, tools/build_data.py | orchestrator |
+| src/terrain.js, src/locks.js, tools/terrain.py, tools/build_data.py | orchestrator |
 | docs/FEEDBACK.md (visual QA) | A9 reviewer |
 | data/overrides.json + accuracy notes | A10 accuracy reviewer |
 

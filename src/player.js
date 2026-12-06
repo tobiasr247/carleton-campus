@@ -269,6 +269,7 @@ export function build(ctx) {
     get yaw() { return yaw; },
     get feet() { return feet; },
     get onGround() { return onGround; },
+    face(y) { yaw = y; }, // turn in place (tests, ui)
     teleport(x, z, y = yaw) {
       const f = findFree(world, x, z, gTerr);
       place(f.x, f.z); vel.x = vel.z = 0; yaw = y;

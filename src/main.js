@@ -58,7 +58,7 @@ const ctx = {
 window.__campus = ctx; // debug handle
 
 // Order matters a little: sky first (lights), player last (needs colliders filled).
-const MODULES = ['./sky.js', './ground.js', './buildings.js', './landmarks/core.js',
+const MODULES = ['./sky.js', './ground.js', './locks.js', './buildings.js', './landmarks/core.js',
   './landmarks/east.js', './structures.js', './props.js', './trees.js', './ui.js'];
 
 // Dynamic imports occasionally fail on a busy/flaky server; retry with a cache-busting query.
@@ -96,6 +96,9 @@ async function boot() {
   for (const path of MODULES) {
     try { mods[path] = await importRetry(path); if (mods[path].prepare) await mods[path].prepare(ctx); }
     catch (e) { reportError(path + ' prepare', e); }
+  }
+  for (const path of MODULES) { // afterPrepare: re-assert shapes other modules' carving may have touched (locks.js)
+    try { mods[path]?.afterPrepare?.(ctx); } catch (e) { reportError(path + ' afterPrepare', e); }
   }
   ctx.terrain.finalize(0.1); // heights are final: snap flat 4 m blocks so the adaptive ground mesh matches heightAt
   for (const path of MODULES) {

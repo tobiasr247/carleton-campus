@@ -1,5 +1,6 @@
 // A3: terrain-following ground, areas, water, roads, paths, rail. One merged mesh per material.
 // Round 3: terrain mesh from ctx.terrain.heightAt; every decal is draped (subdivided to <= 4 m) with small y offsets.
+import { LOCK_AREA } from './locks.js';
 export const claims = [];
 
 const CELL_FINE = 4;
@@ -57,7 +58,7 @@ export function prepare(ctx) {
   waterPieces = [];
   const tb = T.bounds;
   for (const a of data.areas) {
-    if (a.kind !== 'water' || a.outer.length < 3) continue;
+    if (a.kind !== 'water' || a.outer.length < 3 || a.id === LOCK_AREA) continue; // Hartwells chambers: locks.js
     const [mnx, mnz, mxx, mxz] = ringBBox(a.outer);
     if (mxx < tb.x0 || mnx > tb.x1 || mxz < tb.z0 || mnz > tb.z1) continue;
     const all = [];
@@ -423,7 +424,7 @@ float vn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
   // ---------- areas ----------
   const waterAreas = [], platforms = [];
   data.areas.forEach((a, i) => {
-    if (a.kind === 'water') { waterAreas.push(a); return; }
+    if (a.kind === 'water') { if (a.id !== LOCK_AREA) waterAreas.push(a); return; }
     if (a.kind === 'platform') { platforms.push(a); return; }
     if (a.kind === 'grass' || a.kind === 'wood') return; // painted into the terrain vertex colours
     const c = kindCol[a.kind]; if (!c) return;
@@ -769,6 +770,7 @@ float vn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
     g.setAttribute('normal', new THREE.Float32BufferAttribute(n, 3));
     const m = new THREE.Mesh(g, waterMat);
     m.receiveShadow = true; m.renderOrder = 1; m.frustumCulled = false; m.name = 'ground-water';
+    ctx.waterMaterial = waterMat; // shared with locks.js (lock chambers)
     scene.add(m);
     onUpdate((dt, t) => {
       wtex.offset.set(t * 0.012, t * 0.007);
