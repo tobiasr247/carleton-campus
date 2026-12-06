@@ -26,3 +26,5 @@ Your role: Generic buildings and facades (window types, materials, terrain seati
 - Verify the specific thing the brief names, from the angle a player sees it.
 - Do one perf read after geometry changes.
 - Compare your after shot with the reference photo before reporting.
+- Count how often a new feature actually triggers across the campus (4 doors placed is a finding to report first).
+- Respect the screenshot cap; if the shared browser is busy, wait for shot.sh instead of adding your own capture path.

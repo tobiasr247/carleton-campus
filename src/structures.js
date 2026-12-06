@@ -290,17 +290,19 @@ let feats = [];
 const skipped = [];
 export async function prepare(ctx) {
   plans.length = 0; extraDecks.length = 0; station.ok = false; feats = []; skipped.length = 0; flights.length = 0; flightStats.n = 0; flightStats.worst = 0;
-  try { planStairs(ctx); } catch (e) { console.warn('structures stairs', e); }
-  try { planUnderpasses(ctx); } catch (e) { console.warn('structures prepare', e); }
-  try { planStation(ctx); } catch (e) { console.warn('structures station', e); }
+  try { planStairs(ctx); } catch (e) { console.error('structures stairs', e); }
+  try { planUnderpasses(ctx); } catch (e) { console.error('structures prepare', e); }
+  try { planStation(ctx); } catch (e) { console.error('structures station', e); }
   try {
     const res = await fetch('data/features.json');
     if (res.ok) feats = (await res.json()).features || [];
   } catch (e) { /* features.json optional */ }
-  try { prepareFeatures(ctx); } catch (e) { console.warn('structures features prepare', e); }
-  try { reconcileFlights(ctx); } catch (e) { console.warn('structures flights reconcile', e); }
-  try { carveFlights(ctx); } catch (e) { console.warn('structures flights carve', e); }
-  ctx.structures = { plans, feats, skipped, flights, flightStats, fenceStats, station }; // debug / other modules
+  try { prepareFeatures(ctx); } catch (e) { console.error('structures features prepare', e); }
+  try { prepareBridges(ctx); } catch (e) { console.error('structures bridges prepare', e); }
+  try { reconcileFlights(ctx); } catch (e) { console.error('structures flights reconcile', e); }
+  try { carveFlights(ctx); } catch (e) { console.error('structures flights carve', e); }
+  try { stationFinish(ctx); } catch (e) { console.error('structures station finish', e); }
+  ctx.structures = { plans, feats, skipped, flights, flightStats, fenceStats, station, bridgeReport }; // debug / other modules
 }
 
 function polyArea(r) { let a = 0; for (let i = 0; i < r.length; i++) { const j = (i + 1) % r.length; a += r[i][0] * r[j][1] - r[j][0] * r[i][1]; } return a / 2; }
@@ -347,7 +349,7 @@ function prepareFeatures(ctx) {
   for (const f of feats) {
     const w = f.width || 2.5;
     if (f.kind === 'stairs') planFlight(ctx, { id: f.id, pts: f.pts, width: w, steps: f.steps, rise: f.rise || undefined });
-    else if (f.kind === 'ramp') planFlight(ctx, { id: f.id, pts: f.pts, width: w, rise: f.rise || 0.3, ramp: true, topY: f.id === 'macodrum-quad-ramp' ? 17.75 : undefined }); // library entrance level (A6 flatten 17.8)
+    else if (f.kind === 'ramp') planFlight(ctx, { id: f.id, pts: f.pts, width: w, rise: f.rise || 0.3, ramp: true, topY: f.id === 'macodrum-quad-ramp' ? quadRampTop(H, f.pts) : undefined }); // round 6: library plaza level read from the (A6-reseated) terrain, not pinned
     else if (f.kind === 'seating_steps') planFlight(ctx, { id: f.id, pts: f.pts, width: w, steps: f.steps || 3, rise: (f.steps || 3) * (f.height || 0.4), noRail: true });
   }
   for (const f of feats) {
@@ -458,6 +460,8 @@ function planStation(ctx) {
   const topL = d.map((q, i) => H(q[0] + n[i][0] * 3.2, q[1] + n[i][1] * 3.2)), topR = d.map((q, i) => H(q[0] - n[i][0] * 3.2, q[1] - n[i][1] * 3.2));
   // carve (8 m wide: grid is 4 m); walls (1.8 m thick brick blocks) hold the rest
   for (let i = 0; i < d.length - 1; i++) if (gs[i] - fy[i] > 0.05 || gs[i + 1] - fy[i + 1] > 0.05) terrain.carveLine([d[i], d[i + 1]], 8, fy[i], fy[i + 1], 1.5);
+  // round 6: lidar relief leaves spikes inside the cut (visible between the rail decks): push every node within the passage down to the floor
+  for (let i = 0; i < d.length - 1; i++) terrain.lowerBelow(d[i][0], d[i][1], d[i + 1][0], d[i + 1][1], 6.4, fy[i] - 0.1, fy[i + 1] - 0.1, undefined, 'sides');
   // stairs from in front of Nicol (OSM 29570485), full depth down to the path floor
   const hi = S.pts[S.pts.length - 1], rise = H(hi[0], hi[1]) - yp;
   planFlight(ctx, { id: S.id, pts: S.pts, width: 4, steps: Math.max(10, Math.round(rise / 0.17)), rise, incline: 'up', noRail: false });
@@ -468,18 +472,154 @@ function planStation(ctx) {
     const ad = dens([J, Bp], 1.5), an = normals(ad);
     arm = { d: ad, n: an, J, B: Bp, topL: ad.map((q, i) => H(q[0] + an[i][0] * 3.0, q[1] + an[i][1] * 3.0)), topR: ad.map((q, i) => H(q[0] - an[i][0] * 3.0, q[1] - an[i][1] * 3.0)) };
     terrain.carveLine([J, Bp], 8, yp, yp, 1.5);
+    terrain.lowerBelow(J[0], J[1], Bp[0], Bp[1], 6.4, yp - 0.1, yp - 0.1, undefined, 'sides');
+    terrain.lowerBelow(J[0], J[1], J[0], J[1], 6.4, yp - 0.1, yp - 0.1); // the junction itself
   }
   Object.assign(station, { ok: true, d, cs, n, fy, gs, topL, topR, arm, yp, decks, HW, sD0, sD1, sA0, sEnd, vr, descent: (g0 - yp) / (sD1 - sD0), ascent: (gEnd - yp) / (sEnd - sA0), rise });
   extraDecks.push(...decks);
 }
+// Round 6: the Nicol stair foot pad (carveFlights, runs after planStation) sits ~0.3 m above the arm floor and pushed terrain up
+// inside the walls at the bend. Re-seat after it: the arm floor ramps from the passage floor to the pad, and the ground
+// inside the arm / junction is lowered to just under that floor.
+function stationFinish(ctx) {
+  if (!station.ok || !station.arm) return;
+  const T = ctx.terrain, { arm, yp } = station, fl = flights.find(f => f.id === 29570485);
+  const padY = fl ? fl.pads[0].y : yp;
+  const cs = cum(arm.d), tot = cs[cs.length - 1] || 1;
+  station.armY = arm.d.map((q, i) => yp + (padY - yp) * (cs[i] / tot));
+  for (let i = 0; i < arm.d.length - 1; i++) T.lowerBelow(arm.d[i][0], arm.d[i][1], arm.d[i + 1][0], arm.d[i + 1][1], 4.4, station.armY[i] - 0.1, station.armY[i + 1] - 0.1, 1.2, 'sides');
+  T.lowerBelow(arm.J[0], arm.J[1], arm.J[0], arm.J[1], 4.4, yp - 0.1, yp - 0.1, 1.5);
+}
 function unit(a, b) { const L = dist(a, b) || 1; return [(b[0] - a[0]) / L, (b[1] - a[1]) / L]; }
+
+// ---------------------------------------------------------------- round 6: bridge deck profile from lidar (prepare + build)
+// ctx.surface.bridges[id] = {s, y}: lidar first-surface deck heights every 2 m (trees / post-2020 bridges make it noisy).
+// Robust fit: median filter, polynomial (deg 2, deg 3 if poor) with iterative >0.8 m rejection; needs >=60% inliers AND
+// real clearance over the DTM, else the deck falls back to a straight line between the end ground heights.
+const KEEP_BRIDGES = new Set([130298110, 304600802, 1331404969]); // Campus Ave bridge: the user likes it, unchanged
+const bridgeReport = [];
+function solveLin(A, b) {
+  const n = b.length;
+  for (let i = 0; i < n; i++) {
+    let p = i; for (let k = i + 1; k < n; k++) if (Math.abs(A[k][i]) > Math.abs(A[p][i])) p = k;
+    [A[i], A[p]] = [A[p], A[i]]; [b[i], b[p]] = [b[p], b[i]];
+    if (Math.abs(A[i][i]) < 1e-12) return null;
+    for (let k = i + 1; k < n; k++) { const f = A[k][i] / A[i][i]; for (let j = i; j < n; j++) A[k][j] -= f * A[i][j]; b[k] -= f * b[i]; }
+  }
+  const x = new Array(n).fill(0);
+  for (let i = n - 1; i >= 0; i--) { let v = b[i]; for (let j = i + 1; j < n; j++) v -= A[i][j] * x[j]; x[i] = v / A[i][i]; }
+  return x;
+}
+function polyFit(u, y, idx, deg) {
+  const m = deg + 1, A = Array.from({ length: m }, () => new Array(m).fill(0)), b = new Array(m).fill(0);
+  for (const i of idx) for (let r = 0; r < m; r++) { b[r] += y[i] * u[i] ** r; for (let c = 0; c < m; c++) A[r][c] += u[i] ** (r + c); }
+  return solveLin(A, b);
+}
+const polyEv = (c, u) => c.reduce((v, k, i) => v + k * u ** i, 0);
+function medianFilter(a, k) { return a.map((_, i) => { const w = a.slice(Math.max(0, i - k), i + k + 1).sort((p, q) => p - q); return w[w.length >> 1]; }); }
+function polyAtArc(pts, s, d) {
+  let i = 0; while (i < s.length - 2 && s[i + 1] < d) i++;
+  const t = clamp((d - s[i]) / ((s[i + 1] - s[i]) || 1), 0, 1);
+  return [pts[i][0] + (pts[i + 1][0] - pts[i][0]) * t, pts[i][1] + (pts[i + 1][1] - pts[i][1]) * t];
+}
+function lidarDeck(surface, r, H) {
+  const b = surface && surface.bridges && surface.bridges[String(r.id)];
+  if (!b || b.s.length < 6) return { ok: false, reason: b ? 'fewer than 6 lidar samples' : 'no lidar samples (post-2020 or not covered)', pits: [] };
+  const rs = cum(r.pts), L = rs[rs.length - 1], n = b.s.length;
+  const ym = medianFilter(b.y, 2), u = b.s.map(d => d / L);
+  const gnd = b.s.map(d => { const q = polyAtArc(r.pts, rs, Math.min(d, L)); return H(q[0], q[1]); });
+  // pits: lidar surface well below the DTM (lock chambers): terrain gets cut down to it
+  const pits = ym.map((y, i) => (gnd[i] - y > 1.5 && b.s[i] > 2 && b.s[i] < L - 2) ? i : -1).filter(i => i >= 0);
+  let idx, c;
+  const run = (dg) => {
+    idx = [...Array(n).keys()]; c = null;
+    for (let it = 0; it < 4; it++) {
+      const cc = polyFit(u, ym, idx, dg); if (!cc) break; c = cc;
+      const next = []; for (let i = 0; i < n; i++) if (Math.abs(ym[i] - polyEv(c, u[i])) < 0.8) next.push(i);
+      if (next.length < 4) break; idx = next;
+    }
+  };
+  const rms = () => Math.sqrt(idx.reduce((v, i) => v + (ym[i] - polyEv(c, u[i])) ** 2, 0) / (idx.length || 1));
+  let deg = 2; run(2);
+  if (c && rms() > 0.35) { deg = 3; run(3); }
+  if (!c) return { ok: false, reason: 'fit failed', pits };
+  const inl = []; for (let i = 0; i < n; i++) if (Math.abs(ym[i] - polyEv(c, u[i])) < 0.8) inl.push(i);
+  const share = inl.length / n, clear = inl.reduce((v, i) => v + (ym[i] - gnd[i]), 0) / (inl.length || 1);
+  const res = { share, n, deg, rms: rms(), clear, pits, ym, bs: b.s, inl, L };
+  if (share < 0.6) return { ...res, ok: false, reason: 'only ' + Math.round(share * 100) + '% of lidar samples agree (trees / clutter)' };
+  if (clear < 0.8) return { ...res, ok: false, reason: 'lidar reads the ground (mean clearance ' + clear.toFixed(1) + ' m): not a measured deck' };
+  const cf = c.slice();
+  return { ...res, ok: true, f: (d) => polyEv(cf, clamp(d / L, 0, 1)) };
+}
+function bridgeDims(r, type) {
+  const kind = type === 'rail' ? 'rail' : CAR.has(r.kind) ? 'road' : (r.surface === 'wood' || /Locks/i.test(r.name || '')) ? 'wood' : 'path';
+  const w0 = type === 'rail' ? 5.4 : (r.width || (kind === 'road' ? 6 : 2.5));
+  return { kind, w: w0 + (kind === 'road' ? 0.8 : 0.6) };
+}
+// Deck heights along the (densified) way. Lidar mode: robust fit, then both ends pinned to the approach ground
+// (blend length |delta| / 12 %, 8 m min, 40 % of the span max). Fallback: straight line between end grounds, never below ground.
+function bridgeProfile(r, type, H, surface) {
+  // the deck starts OFF = 2.5 m before / ends 2.5 m after the way ends, so it meets the approach ground beyond any cliff the DTM
+  // has at the exact way end (Bronson: 1.9 m drop in the last 2 m)
+  const OFF = 2.5, base = dens(r.pts, 6), ua = unit(base[1], base[0]), ub = unit(base[base.length - 2], base[base.length - 1]);
+  const pts = [[base[0][0] + ua[0] * OFF, base[0][1] + ua[1] * OFF], ...base, [base[base.length - 1][0] + ub[0] * OFF, base[base.length - 1][1] + ub[1] * OFF]];
+  const s = cum(pts), L = s[s.length - 1];
+  const lid = lidarDeck(surface, r, H);
+  const e0 = H(pts[0][0], pts[0][1]), e1 = H(pts[pts.length - 1][0], pts[pts.length - 1][1]);
+  const ys = new Array(pts.length), blend = [0, 0];
+  if (lid.ok) {
+    const raw = s.map(d => lid.f(d - OFF));
+    const dl0 = e0 - raw[0], dl1 = e1 - raw[raw.length - 1];
+    const T0 = clamp(Math.abs(dl0) / 0.12, 8, 0.4 * L), T1 = clamp(Math.abs(dl1) / 0.12, 8, 0.4 * L);
+    blend[0] = T0; blend[1] = T1;
+    for (let i = 0; i < pts.length; i++) {
+      const w0 = Math.max(0, 1 - s[i] / T0), w1 = Math.max(0, 1 - (L - s[i]) / T1);
+      let y = raw[i] + dl0 * w0 + dl1 * w1;
+      if (w0 > 0 || w1 > 0) y = Math.max(y, H(pts[i][0], pts[i][1]) + 0.05); // never buried inside the blend zones
+      ys[i] = y;
+    }
+  } else {
+    for (let i = 0; i < pts.length; i++) ys[i] = Math.max(e0 + (e1 - e0) * s[i] / L, H(pts[i][0], pts[i][1]) + 0.05);
+  }
+  ys[0] = e0; ys[pts.length - 1] = e1;
+  return { pts, s, L, ys, lid, e0, e1, blend, off: OFF };
+}
+function bridgeThick(kind, type, L) { return kind === 'road' ? 1.0 : (type === 'rail' && L > 40) ? 0.6 : 0.5; }
+function prepareBridges(ctx) {
+  const { data, terrain } = ctx, H = terrain.heightAt;
+  bridgeReport.length = 0;
+  const ways = [...data.roads.filter(r => r.bridge && !r.kind.startsWith('waterway_') && r.kind !== 'steps' && !r.campusTunnel && r.pts.length >= 2).map(r => [r, 'road']),
+    ...data.rail.filter(r => r.bridge && r.pts.length >= 2).map(r => [r, 'rail'])];
+  for (const [r, type] of ways) {
+    if (KEEP_BRIDGES.has(r.id)) continue;
+    const P = bridgeProfile(r, type, H, ctx.surface), { kind, w } = bridgeDims(r, type), thick = bridgeThick(kind, type, P.L);
+    let lowered = 0;
+    if (P.lid.ok) {
+      for (let i = 0; i < P.pts.length - 1; i++) {
+        if (P.s[i] < 7 || P.s[i + 1] > P.L - 7) continue;
+        const mx = (P.pts[i][0] + P.pts[i + 1][0]) / 2, mz = (P.pts[i][1] + P.pts[i + 1][1]) / 2;
+        if ((P.ys[i] + P.ys[i + 1]) / 2 - thick - H(mx, mz) < 1.5) continue; // lidar shows no clearance here
+        terrain.lowerBelow(P.pts[i][0], P.pts[i][1], P.pts[i + 1][0], P.pts[i + 1][1], w, P.ys[i] - thick - 0.8, P.ys[i + 1] - thick - 0.8, undefined, 'sides');
+        lowered++;
+      }
+    } else if (P.lid.pits && P.lid.pits.length) { // lock chambers: cut the DTM down to the lidar water / floor surface
+      const rs = cum(r.pts);
+      for (const k of P.lid.pits) {
+        const q = polyAtArc(r.pts, rs, P.lid.bs[k]);
+        terrain.lowerBelow(q[0], q[1], q[0], q[1], w + 1, P.lid.ym[k] - 0.3, P.lid.ym[k] - 0.3);
+        lowered++;
+      }
+    }
+    bridgeReport.push({ id: r.id, name: r.name || r.kind, type, mode: P.lid.ok ? 'lidar' : 'ends', reason: P.lid.reason || '', share: P.lid.share, n: P.lid.n, deg: P.lid.deg, rms: P.lid.rms, clear: P.lid.clear, blend: P.blend.map(v => +v.toFixed(0)), lowered, L: +P.L.toFixed(0) });
+  }
+}
 
 // ---------------------------------------------------------------- build
 export function build(ctx) {
   const { scene, data, colliders, terrain } = ctx, H = terrain.heightAt;
   for (const k in buckets) delete buckets[k];
   keepOut = null; fenceStats.data = 0; fenceStats.drawn = 0; brickGeos.length = 0;
-  const guard = (name, fn) => { try { fn(); } catch (e) { console.warn('structures: ' + name, e); } };
+  const guard = (name, fn) => { try { fn(); } catch (e) { console.error('structures: ' + name, e); } };
 
   flights.forEach((fl, i) => guard('flight ' + i, () => flightBuild(fl)));
   plans.forEach((p, i) => guard('underpass ' + i, () => underpass(p)));
@@ -502,7 +642,7 @@ export function build(ctx) {
     metal: new THREE.MeshStandardMaterial({ color: COLORS.metal, roughness: 0.55, metalness: 0.5, side: THREE.DoubleSide }),
     steel: new THREE.MeshStandardMaterial({ color: COLORS.steel, roughness: 0.6, metalness: 0.4, side: THREE.DoubleSide }),
     wood: new THREE.MeshStandardMaterial({ color: COLORS.wood, roughness: 0.9, side: THREE.DoubleSide }),
-    asphalt: new THREE.MeshStandardMaterial({ color: COLORS.asphalt, roughness: 0.95, side: THREE.DoubleSide }),
+    asphalt: new THREE.MeshStandardMaterial({ color: COLORS.asphalt, roughness: 0.95, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }),
     ballast: new THREE.MeshStandardMaterial({ color: COLORS.ballast, roughness: 1, side: THREE.DoubleSide }),
     riser: new THREE.MeshStandardMaterial({ color: COLORS.riser, roughness: 0.95, side: THREE.DoubleSide }),
     tread: new THREE.MeshStandardMaterial({ color: COLORS.tread, roughness: 0.9, side: THREE.DoubleSide }),
@@ -667,7 +807,7 @@ export function build(ctx) {
     strip('asphalt', d, fy.map(v => v - 0.6), d.map((q, i) => Math.max(fy[i] + 0.1, H(q[0], q[1]) + 0.04)), HW + 0.05); // slab never under the carved terrain grid
     if (arm) {
       const ytA = (src, pts) => src.map(g => g + 0.05);
-      const fA = arm.d.map(() => yp);
+      const fA = station.armY || arm.d.map(() => yp);
       brickWall(arm.d, arm.n, arm.d.map((q, i) => i * 1.5), fA, ytA(arm.topL), 1, 2.1, () => false);
       brickWall(arm.d, arm.n, arm.d.map((q, i) => i * 1.5), fA, ytA(arm.topR), -1, 2.1, () => false);
       strip('asphalt', arm.d, fA.map(v => v - 0.6), arm.d.map((q, i) => Math.max(fA[i] + 0.1, H(q[0], q[1]) + 0.04)), 2.15);
@@ -676,6 +816,9 @@ export function build(ctx) {
     for (const k of decks) {
       const x0 = k.X[0] - k.f[0] * k.S / 2, z0 = k.X[1] - k.f[1] * k.S / 2, x1 = k.X[0] + k.f[0] * k.S / 2, z1 = k.X[1] + k.f[1] * k.S / 2;
       deckPiece({ x0, z0, x1, z1, y0: k.ya, y1: k.yb, w: k.fw + 0.6, th: k.th, kind: 'rail', parapet: 'none', body: 'soffit' });
+      // edge girders + end-face fascia so the underside reads as a real bridge deck, not a flat slab
+      const gw = (k.fw + 0.6) / 2 - 0.25, gx = -k.f[1], gz = k.f[0];
+      for (const sg of [-1, 1]) strip('concDark', [[x0 + gx * sg * gw, z0 + gz * sg * gw], [x1 + gx * sg * gw, z1 + gz * sg * gw]], [k.ya - k.th - 0.6, k.yb - k.th - 0.6], [k.ya - k.th + 0.05, k.yb - k.th + 0.05], 0.22);
     }
     // measured check data for the report
     station.check = [];
@@ -743,7 +886,53 @@ export function build(ctx) {
   }
 
   // ============================================================ bridges (road / foot / rail)
+  // Round 6: lidar-fitted deck + edge girders + abutments + piers. The Campus Ave bridge keeps bridgeKeep (unchanged).
   function bridge(r, type) {
+    if (KEEP_BRIDGES.has(r.id)) return bridgeKeep(r, type);
+    const P = bridgeProfile(r, type, H, ctx.surface), { pts, s, ys, L } = P, { kind, w } = bridgeDims(r, type);
+    if (L < 3) return;
+    const truss = type === 'rail' && L > 40, thick = bridgeThick(kind, type, L);
+    for (let i = 0; i < pts.length - 1; i++) {
+      deckPiece({ x0: pts[i][0], z0: pts[i][1], x1: pts[i + 1][0], z1: pts[i + 1][1], y0: ys[i], y1: ys[i + 1], w, th: thick, kind, parapet: truss ? 'none' : kind === 'road' || kind === 'rail' ? 'solid' : 'rail' });
+    }
+    // edge girders: a darker beam under each deck edge, deeper than the slab
+    const gd = kind === 'road' ? 0.8 : kind === 'rail' ? 0.7 : 0.5;
+    for (const sg of [-1, 1]) {
+      const line = offsetLine(pts, sg * (w / 2 - 0.25));
+      strip('concDark', line, ys.map(y => y - thick - gd), ys.map(y => y - thick + 0.05), 0.2);
+    }
+    // abutments at both ends: a block under the deck end running down to the ground just inside
+    for (const end of [0, 1]) {
+      const i = end ? pts.length - 2 : 1, j = end ? i - 1 : 2, a = unit(pts[i], pts[j]); // the original way ends
+      const q = [pts[i][0] + a[0] * 0.9, pts[i][1] + a[1] * 0.9], q2 = [pts[i][0] + a[0] * 2.5, pts[i][1] + a[1] * 2.5];
+      const top = ys[i] - thick + 0.05, bot = Math.min(H(pts[i][0], pts[i][1]), H(q2[0], q2[1])) - 0.8;
+      if (top - bot < 0.3) continue;
+      box('concDark', q[0], (top + bot) / 2, q[1], 1.8, top - bot, w * 0.95, -Math.atan2(a[1], a[0]));
+    }
+    // piers where there is room under the deck
+    const spacing = kind === 'path' || kind === 'wood' ? 16 : 22, nP = Math.floor(L / spacing);
+    for (let k = 1; k <= nP; k++) {
+      const d = k * L / (nP + 1); if (d < 7 || d > L - 7) continue;
+      let i = 1; while (i < s.length - 2 && s[i] < d) i++;
+      const g = H(pts[i][0], pts[i][1]), top = ys[i] - thick - 0.05, bot = g - 1.2;
+      if (top - g < 1.8) continue;
+      const a = unit(pts[i - 1], pts[i + 1]);
+      box('concDark', pts[i][0], (top + bot) / 2, pts[i][1], 1.3, top - bot, w * 0.7, -Math.atan2(a[1], a[0]));
+    }
+    if (truss) trussFor(pts, ys, w);
+    // measured numbers for the report
+    const rep = bridgeReport.find(b => b.id === r.id);
+    if (rep) {
+      rep.steps = [ys[0] + 0.05 - H(pts[0][0], pts[0][1]), ys[ys.length - 1] + 0.05 - H(pts[pts.length - 1][0], pts[pts.length - 1][1])].map(v => +v.toFixed(2));
+      if (P.lid.ok) { // deck vs lidar median over the samples outside the end blend zones
+        let mx = 0, sq = 0, c = 0;
+        for (const i of P.lid.inl) { const d = P.lid.bs[i] + P.off; if (d < P.blend[0] || d > L - P.blend[1]) continue; const e = Math.abs(P.lid.ym[i] - ysAt(P, d)); mx = Math.max(mx, e); sq += e * e; c++; }
+        rep.deckVsLidarMax = +mx.toFixed(2); rep.deckVsLidarRms = c ? +Math.sqrt(sq / c).toFixed(2) : null; rep.interiorSamples = c;
+      }
+    }
+  }
+  function ysAt(P, d) { let i = 0; while (i < P.s.length - 2 && P.s[i + 1] < d) i++; const t = clamp((d - P.s[i]) / ((P.s[i + 1] - P.s[i]) || 1), 0, 1); return P.ys[i] + (P.ys[i + 1] - P.ys[i]) * t; }
+  function bridgeKeep(r, type) {
     const pts = dens(r.pts, 9);
     const s = cum(pts), total = s[s.length - 1]; if (total < 3) return;
     const kind = type === 'rail' ? 'rail' : CAR.has(r.kind) ? 'road' : (r.surface === 'wood' || /Locks/i.test(r.name || '')) ? 'wood' : 'path';
@@ -1065,4 +1254,11 @@ export function build(ctx) {
       polyColliders(colliders, pts, g.map(v => v - 0.2), yt, 0.22);
     }
   }
+}
+
+// Round 6: top of the Main Quad ramp = ground 3 m beyond its top end (the library plaza, set by core.js prepare which runs first).
+function quadRampTop(H, pts) {
+  const a = pts[pts.length - 2], b = pts[pts.length - 1], L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+  const ys = [1, 2, 3, 4].map(k => H(b[0] + (b[0] - a[0]) / L * k, b[1] + (b[1] - a[1]) / L * k));
+  return ys.sort((p, q) => p - q)[1]; // robust: second lowest of 4 samples
 }

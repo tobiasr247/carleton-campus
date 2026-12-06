@@ -18,19 +18,20 @@ function clean(ring) {
 }
 
 class Acc {
-  constructor(wallAttr) { this.p = []; this.n = []; this.uv = []; this.c = []; this.w = []; this.wallAttr = wallAttr; }
+  constructor(wallAttr) { this.p = []; this.n = []; this.uv = []; this.c = []; this.w = []; this.t = []; this.top = -1; this.wallAttr = wallAttr; }
   geo() {
     const g = new this.THREE.BufferGeometry();
     g.setAttribute('position', new this.THREE.Float32BufferAttribute(this.p, 3));
     g.setAttribute('normal', new this.THREE.Float32BufferAttribute(this.n, 3));
     g.setAttribute('uv', new this.THREE.Float32BufferAttribute(this.uv, 2));
     g.setAttribute('color', new this.THREE.Float32BufferAttribute(this.c, 3));
-    if (this.wallAttr) g.setAttribute('aWin', new this.THREE.Float32BufferAttribute(this.w, 4));
+    if (this.wallAttr) { g.setAttribute('aWin', new this.THREE.Float32BufferAttribute(this.w, 4)); g.setAttribute('aTop', new this.THREE.Float32BufferAttribute(this.t, 1)); }
     return g;
   }
 }
 
 export function build(ctx) {
+  const ND = /[?&]nodetail/.test(location.search); // debug: r6 entrances + glazed ground floor off (before shots)
   const { THREE, data, scene, colliders, terrain } = ctx;
   const claimed = ctx.claimed || new Set();
   const col = new THREE.Color();
@@ -43,7 +44,7 @@ export function build(ctx) {
     const v = [[A[0], y0, A[1], u0, v0], [B[0], y0, B[1], u1, v0], [B[0], y1, B[1], u1, v1], [A[0], y0, A[1], u0, v0], [B[0], y1, B[1], u1, v1], [A[0], y1, A[1], u0, v1]];
     for (const q of v) {
       acc.p.push(q[0], q[1], q[2]); acc.n.push(nx, 0, nz); acc.uv.push(q[3], q[4]); acc.c.push(rgb[0], rgb[1], rgb[2]);
-      if (acc.wallAttr) acc.w.push(win[0], win[1], win[2], win[3]);
+      if (acc.wallAttr) { acc.w.push(win[0], win[1], win[2], win[3]); acc.t.push(acc.top); }
     }
   }
 
@@ -67,9 +68,12 @@ export function build(ctx) {
     const rec = new Set(); const RS = 3;
     let outerPre = null;
     const acc = st.house ? wallsH : wallsC;
+    acc.top = corridor ? -1 : y1 - base; // wall height above base (shader AO under the parapet)
     col.setHex(st.wall); const rgb = [col.r, col.g, col.b];
     col.setHex(st.trim); const trgb = [col.r, col.g, col.b];
-    const w = st.windows; const win = [corridor ? y1 - y0 - 0.65 : w.floorH, winTypeId(w.type), w.winW || 1.5, w.spacing || 4];
+    const w = st.windows;
+    const glazedGround = !ND && st.parapet && !elevated && !plinthOn && !corridor && !og && w.type === 'punched'; // lobby-height glazing under the punched floors (shader type 2.25)
+    const win = [corridor ? y1 - y0 - 0.65 : w.floorH, winTypeId(w.type) + (glazedGround ? 0.25 : 0), w.winW || 1.5, w.spacing || 4];
     let outer = clean(b.outer);
     if (outer.length < 3) continue;
     if (signedArea(outer) < 0) outer.reverse();
@@ -171,6 +175,47 @@ export function build(ctx) {
       quad(trim, c3, c0, cy, cy + 0.35, 0, pr, -ex, -ez, cc);
       for (const [y, nyv] of [[cy + 0.35, 1], [cy, -1]]) for (const q of [c0, c1, c2, c0, c2, c3]) { trim.p.push(q[0], y, q[1]); trim.n.push(0, nyv, 0); trim.uv.push(0, 0); trim.c.push(cc[0], cc[1], cc[2]); }
     }
+    // entrances: OSM entrance points that sit on this campus building's wall get a dark glazed door, a frame and a small canopy (all in the trim mesh)
+    if (!ND && st.parapet && !elevated && !corridor && !og && terrain && data.points && data.points.entrance) {
+      const used = [];
+      for (const e of data.points.entrance) {
+        let hit = null;
+        // OSM entrance nodes mostly sit on a footprint corner: put the door on the longer adjoining wall, a few metres in from that corner
+        let vi = -1; for (let i = 0; i < outer.length; i++) if (Math.hypot(outer[i][0] - e[0], outer[i][1] - e[1]) < 1.0) { vi = i; break; }
+        const mk = (A, B, t) => { const dx = B[0] - A[0], dz = B[1] - A[1], len = Math.hypot(dx, dz); return { px: A[0] + dx * t / len, pz: A[1] + dz * t / len, ex: dx / len, ez: dz / len }; };
+        if (vi >= 0) {
+          const n = outer.length, C = outer[vi], Nx = outer[(vi + 1) % n], Pv = outer[(vi - 1 + n) % n];
+          const lN = Math.hypot(Nx[0] - C[0], Nx[1] - C[1]), lP = Math.hypot(Pv[0] - C[0], Pv[1] - C[1]);
+          if (Math.max(lN, lP) >= 6) hit = lN >= lP ? mk(C, Nx, Math.min(4.5, lN / 2)) : mk(Pv, C, lP - Math.min(4.5, lP / 2));
+        } else {
+          for (let i = 0; i < outer.length && !hit; i++) {
+            const A = outer[i], B = outer[(i + 1) % outer.length], dx = B[0] - A[0], dz = B[1] - A[1], len = Math.hypot(dx, dz);
+            if (len < 6) continue;
+            const t = ((e[0] - A[0]) * dx + (e[1] - A[1]) * dz) / len;
+            if (t < 2.4 || t > len - 2.4) continue;
+            if (Math.hypot(e[0] - (A[0] + dx * t / len), e[1] - (A[1] + dz * t / len)) < 2.5) hit = mk(A, B, t);
+          }
+        }
+        if (!hit || used.some((q) => Math.hypot(q[0] - hit.px, q[1] - hit.pz) < 5)) continue;
+        used.push([hit.px, hit.pz]);
+        const { px, pz, ex, ez } = hit, nx = -ez, nz = ex;
+        const gy = terrain.heightAt(px + nx * 0.5, pz + nz * 0.5);
+        const P = (t, o) => [px + ex * t + nx * o, pz + ez * t + nz * o];
+        const box = (t0, t1, o0, o1, ya, yb, c) => {
+          quad(trim, P(t0, o1), P(t1, o1), ya, yb, 0, 1, nx, nz, c);
+          quad(trim, P(t0, o0), P(t0, o1), ya, yb, 0, 1, -ex, -ez, c);
+          quad(trim, P(t1, o1), P(t1, o0), ya, yb, 0, 1, ex, ez, c);
+          for (const [yy, ny] of [[yb, 1], [ya, -1]]) for (const q of [P(t0, o0), P(t1, o0), P(t1, o1), P(t0, o0), P(t1, o1), P(t0, o1)]) { trim.p.push(q[0], yy, q[1]); trim.n.push(0, ny, 0); trim.uv.push(0, 0); trim.c.push(c[0], c[1], c[2]); }
+        };
+        const frame = [0.62, 0.60, 0.56], dark = [0.06, 0.09, 0.12];
+        box(-1.1, 1.1, 0.0, 0.05, gy, gy + 2.5, dark);                       // glazed doors, recessed between the jambs
+        box(-0.04, 0.04, 0.04, 0.08, gy, gy + 2.5, [0.55, 0.55, 0.53]);      // centre mullion
+        box(-1.4, -1.1, 0.0, 0.2, gy, gy + 2.5, frame);                      // jambs
+        box(1.1, 1.4, 0.0, 0.2, gy, gy + 2.5, frame);
+        box(-1.4, 1.4, 0.0, 0.2, gy + 2.5, gy + 2.78, frame);                // head
+        box(-2.1, 2.1, 0.0, 2.3, gy + 3.0, gy + 3.2, [0.24, 0.25, 0.27]);    // canopy slab
+      }
+    }
     // rooftop mechanical boxes on big campus roofs
     if (st.parapet && !st.house) {
       const xs = outer.map((p) => p[0]), zs = outer.map((p) => p[1]);
@@ -194,6 +239,44 @@ export function build(ctx) {
         // top face
         const T = [[c[0], c[3], c[2]], [c[0], c[2], c[1]]];
         for (const tri of T) for (const q of tri) { trim.p.push(q[0], yb + hh, q[1]); trim.n.push(0, 1, 0); trim.uv.push(0, 0); trim.c.push(0.5, 0.51, 0.52); }
+      }
+    }
+    // small houses: hipped roof over the footprint's oriented bounding box (only when the footprint is close to a rectangle)
+    if (!ND && st.house && !elevated && !holes.length) {
+      let cx = 0, cz = 0; outer.forEach((p) => { cx += p[0]; cz += p[1]; }); cx /= outer.length; cz /= outer.length;
+      let sxx = 0, szz = 0, sxz = 0; outer.forEach((p) => { const a = p[0] - cx, c = p[1] - cz; sxx += a * a; szz += c * c; sxz += a * c; });
+      const ang = 0.5 * Math.atan2(2 * sxz, sxx - szz), ax = Math.cos(ang), az = Math.sin(ang);
+      let a0 = 1e9, a1 = -1e9, b0 = 1e9, b1 = -1e9;
+      outer.forEach((p) => { const a = (p[0] - cx) * ax + (p[1] - cz) * az, c = -(p[0] - cx) * az + (p[1] - cz) * ax; a0 = Math.min(a0, a); a1 = Math.max(a1, a); b0 = Math.min(b0, c); b1 = Math.max(b1, c); });
+      const L = a1 - a0, W = b1 - b0;
+      if (L > 3 && W > 3 && L * W < 400 && Math.abs(signedArea(outer)) > 0.85 * L * W) {
+        const ov = 0.3, la = a0 - ov, lb = a1 + ov, wa = b0 - ov, wb = b1 + ov;
+        const long = (lb - la) >= (wb - wa);
+        const half = Math.min(lb - la, wb - wa) / 2, rise = Math.min(3.2, half * 0.55);
+        const ra = long ? la + half : (la + lb) / 2, rb = long ? lb - half : (la + lb) / 2, rc = long ? (wa + wb) / 2 : wa + half, rd = long ? (wa + wb) / 2 : wb - half;
+        // ridge from (ra,rc) to (rb,rd) in (a,c) space; eave corners at (la,wa),(lb,wa),(lb,wb),(la,wb)
+        const W3 = (a, c, y) => [cx + a * ax - c * az, y, cz + a * az + c * ax];
+        const yE = y1 + 0.03, yR = y1 + 0.03 + rise;
+        const E = [W3(la, wa, yE), W3(lb, wa, yE), W3(lb, wb, yE), W3(la, wb, yE)];
+        const R0 = W3(ra, rc, yR), R1 = W3(rb, rd, yR);
+        const tris = long ? [[E[0], E[1], R1, R0], [E[1], E[2], R1], [E[2], E[3], R0, R1], [E[3], E[0], R0]] : [[E[0], E[1], R0], [E[1], E[2], R1, R0], [E[2], E[3], R1], [E[3], E[0], R0, R1]];
+        col.setHex(st.roof);
+        const hp = [], hn = [], hc = [];
+        const emit = (A, B, C) => {
+          let ux = B[0] - A[0], uy = B[1] - A[1], uz = B[2] - A[2], vx = C[0] - A[0], vy = C[1] - A[1], vz = C[2] - A[2];
+          let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx; const l = Math.hypot(nx, ny, nz) || 1;
+          if (ny < 0) { [B, C] = [C, B]; nx = -nx; ny = -ny; nz = -nz; }
+          const k = 0.9 + 0.2 * Math.max(0, Math.min(1, nx / l * 0.5 + 0.5)); // slight per-slope tone so the hip reads even in flat light
+          for (const q of [A, B, C]) { hp.push(q[0], q[1], q[2]); hn.push(nx / l, ny / l, nz / l); hc.push(col.r * k, col.g * k, col.b * k); }
+        };
+        for (const f of tris) { if (f.length === 3) emit(f[0], f[1], f[2]); else { emit(f[0], f[1], f[2]); emit(f[0], f[2], f[3]); } }
+        const hg = new THREE.BufferGeometry();
+        hg.setAttribute('position', new THREE.Float32BufferAttribute(hp, 3));
+        hg.setAttribute('normal', new THREE.Float32BufferAttribute(hn, 3));
+        hg.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(hp.length / 3 * 2), 2));
+        hg.setAttribute('color', new THREE.Float32BufferAttribute(hc, 3));
+        roofGeos.h.push(hg);
+        continue;
       }
     }
     // roof

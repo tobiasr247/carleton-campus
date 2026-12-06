@@ -23,4 +23,4 @@ Your role: Street furniture, lamps, signals, signs.
    screenshot paths, numbers, and what you did NOT verify. Be honest; the orchestrator re-checks every claim.
 
 ## Lessons from your evaluations (training: follow these)
-- (none yet)
+- Match clearance margins to the widths the ground actually renders, so surveyed positions aren't dropped needlessly.

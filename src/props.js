@@ -166,7 +166,86 @@ export function build(ctx) {
     root.add(mesh);
   }
 
-  place('lamp', pts.lamp || [], { skipA6: true, r: 0.3 });
+  // ================= Round 6 (item 3): lamps off the road/path ribbons + City of Ottawa street lights =================
+  const RCAR = new Set(['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'unclassified', 'residential', 'service', 'trunk_link', 'primary_link', 'secondary_link', 'tertiary_link', 'living_street']);
+  const RPATH = new Set(['footway', 'path', 'pedestrian', 'cycleway', 'corridor', 'track']);
+  const ribs = []; // ribbon segments, hw = rendered half width + 0.3 m
+  for (const r of data.roads) {
+    if (!r.pts || r.pts.length < 2 || r.bridge || r.tunnel || r.campusTunnel) continue;
+    const car = RCAR.has(r.kind); if (!car && !RPATH.has(r.kind)) continue;
+    const hw = (car ? (r.width || 6) : Math.max(r.width || 2.5, 2.8)) / 2 + 0.3;
+    for (let i = 0; i < r.pts.length - 1; i++) {
+      const [ax, az] = r.pts[i], [bx, bz] = r.pts[i + 1];
+      ribs.push({ ax, az, bx, bz, hw, car, x0: Math.min(ax, bx) - hw, x1: Math.max(ax, bx) + hw, z0: Math.min(az, bz) - hw, z1: Math.max(az, bz) + hw });
+    }
+  }
+  function ribNear(s, x, z) { // closest point on segment + distance
+    const dx = s.bx - s.ax, dz = s.bz - s.az, l2 = dx * dx + dz * dz || 1, t = Math.max(0, Math.min(1, ((x - s.ax) * dx + (z - s.az) * dz) / l2));
+    const px = s.ax + dx * t, pz = s.az + dz * t; return [px, pz, Math.hypot(px - x, pz - z)];
+  }
+  const inRib = (x, z) => { for (const s of ribs) if (x >= s.x0 && x <= s.x1 && z >= s.z0 && z <= s.z1 && ribNear(s, x, z)[2] < s.hw) return true; return false; };
+  // nearest car-road centreline point (for aiming cobra arms)
+  function nearCar(x, z) { let b = null, bd = 1e9; for (const s of ribs) { if (!s.car) continue; const n = ribNear(s, x, z); if (n[2] < bd) { bd = n[2]; b = n; } } return bd < 40 ? b : null; }
+  // move a lamp out of a ribbon: perpendicular to the nearest centreline, to edge + 0.8 m; null = drop
+  function offRibbon(x, z) {
+    if (!inRib(x, z)) return [x, z, false];
+    let bs = null, bp = null, bpen = -1;
+    for (const s of ribs) { if (x < s.x0 || x > s.x1 || z < s.z0 || z > s.z1) continue; const n = ribNear(s, x, z); if (n[2] < s.hw && s.hw - n[2] > bpen) { bpen = s.hw - n[2]; bs = s; bp = n; } }
+    let ux = x - bp[0], uz = z - bp[1]; const d = Math.hypot(ux, uz);
+    if (d < 0.05) { const l = Math.hypot(bs.bx - bs.ax, bs.bz - bs.az) || 1; ux = -(bs.bz - bs.az) / l; uz = (bs.bx - bs.ax) / l; } else { ux /= d; uz /= d; }
+    for (const sg of [1, -1]) {
+      const T = bs.hw + 0.5, nx = bp[0] + ux * sg * T, nz = bp[1] + uz * sg * T;
+      if (Math.hypot(nx - x, nz - z) > 6 || inRib(nx, nz) || !ok(nx, nz, true)) continue;
+      return [nx, nz, true];
+    }
+    return null;
+  }
+  const lampStats = { osm: (pts.lamp || []).length, osmInRibBefore: 0, osmInRibVeh: 0, osmDupCity: 0, osmMoved: 0, osmDropped: 0, city: (ctx.streetlights?.lights || ctx.streetlights || []).length, cityWall: 0, cityMoved: 0, cityDropped: 0 };
+  const vehRib = (x, z) => { for (const s of ribs) if (s.car && x >= s.x0 && x <= s.x1 && z >= s.z0 && z <= s.z1 && ribNear(s, x, z)[2] < s.hw) return true; return false; };
+  const cityAll = ctx.streetlights?.lights || ctx.streetlights || [];
+  const cityLamps = []; // [x, z, h, cobra?, wood?]
+  for (const L of cityAll) {
+    const [cx, cz, ch, head, poleType, lt] = L;
+    if (lt === 'WP' || poleType === 'WALL') { lampStats.cityWall++; continue; }
+    if (!ok(cx, cz, false)) { lampStats.cityDropped++; continue; }
+    const o = offRibbon(cx, cz); if (!o) { lampStats.cityDropped++; continue; }
+    if (o[2]) lampStats.cityMoved++;
+    const cobra = /COBRA|GCM|GCL|GLCL|GA02|GULLWING/.test(head) || /DAVIT/.test(poleType);
+    cityLamps.push([o[0], o[1], ch || (cobra ? 9 : 4.5), cobra, /WOOD/.test(poleType)]);
+  }
+  const osmLamps = [];
+  for (const p of pts.lamp || []) {
+    const x = p[0], z = p[1];
+    if (inRib(x, z)) { lampStats.osmInRibBefore++; if (vehRib(x, z)) lampStats.osmInRibVeh++; }
+    if (cityAll.some((c) => Math.hypot(c[0] - x, c[1] - z) < 6)) { lampStats.osmDupCity++; continue; }
+    if (!ok(x, z, true)) continue;
+    const o = offRibbon(x, z); if (!o) { lampStats.osmDropped++; continue; }
+    if (o[2]) lampStats.osmMoved++;
+    osmLamps.push([o[0], o[1]]);
+  }
+  lampStats.finalInRibbon = osmLamps.filter((p) => inRib(p[0], p[1])).length + cityLamps.filter((p) => inRib(p[0], p[1])).length;
+  const oldLamps = /oldlamps/.test(location.search); // before/after switch (A12 r6)
+  place('lamp', oldLamps ? (pts.lamp || []) : osmLamps, { skipA6: true, r: 0.3 });
+  if (!oldLamps) { // City lights: one InstancedMesh per (style, whole-metre height, wood)
+    const groups = new Map();
+    for (const l of cityLamps) { const k = (l[3] ? 'c' : 'p') + Math.round(l[2]) + (l[4] ? 'w' : 'a'); (groups.get(k) || groups.set(k, []).get(k)).push(l); }
+    for (const [k, list] of groups) {
+      const cobra = k[0] === 'c', h = +k.slice(1, -1), col = k.endsWith('w') ? 0x6b4a2f : 0x9aa0a6;
+      const geo = cobra
+        ? merge([tube(0.07, 0.11, h, 0, col), box(0.07, 0.07, 2.0, 0, h - 0.12, 1.0, col), box(0.34, 0.12, 0.7, 0, h - 0.2, 2.0, 0x3b3e43)])
+        : merge([tube(0.05, 0.08, h - 0.5, 0, 0x2c2e32), cyl(0.2, 0.12, 0.5, 0, h - 0.5, 0, 0x2c2e32, 6), cyl(0.07, 0.2, 0.12, 0, h, 0, 0x2c2e32, 6)]);
+      const mesh = new THREE.InstancedMesh(geo, mat, list.length);
+      list.forEach(([x, z], i) => {
+        const n = cobra ? nearCar(x, z) : null;
+        dummy.position.set(x, H(x, z) + 0.04, z); dummy.rotation.set(0, n ? Math.atan2(n[0] - x, n[1] - z) : Math.random() * 6.28, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
+        mesh.setMatrixAt(i, dummy.matrix); colliders.addCircle(x, z, 0.25);
+      });
+      mesh.frustumCulled = false; root.add(mesh);
+      tris += (geo.attributes.position.count / 3) * list.length;
+    }
+    counts.cityLamps = cityLamps.length; counts.cityLampMeshes = groups.size;
+  }
+  counts.lampStats = lampStats;
   place('bench', pts.bench || [], { skipA6: true, yaw: faceNearestPath });
   place('bin', pts.bin || [], { r: 0.3 });
   place('bike', pts.bike || []);
@@ -324,5 +403,5 @@ export function build(ctx) {
   counts.droppedOnStairs = droppedStairs; counts.stairFloors = stairRings.length;
   counts.triangles = Math.round(tris);
   if (new URLSearchParams(location.search).has('stats')) console.log('[props stats]', JSON.stringify(counts));
-  ctx.propsTriangles = counts.triangles;
+  ctx.propsTriangles = counts.triangles; window.__propsStats = counts;
 }

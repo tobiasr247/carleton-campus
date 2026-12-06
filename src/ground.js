@@ -102,7 +102,7 @@ export function build(ctx) {
   const tmpC = new THREE.Color();
   function hash(n) { const s = Math.sin(n * 12.9898) * 43758.5453; return s - Math.floor(s); }
   function nrm(x, z) {
-    const e = 4, hx = (H(x + e, z) - H(x - e, z)) / (2 * e), hz = (H(x, z + e) - H(x, z - e)) / (2 * e);
+    const e = cell, hx = (H(x + e, z) - H(x - e, z)) / (2 * e), hz = (H(x, z + e) - H(x, z - e)) / (2 * e);
     const l = Math.hypot(hx, 1, hz); return [-hx / l, 1 / l, -hz / l];
   }
   function vtx(b, x, z, off, c) {
@@ -116,13 +116,20 @@ export function build(ctx) {
     vtx(b, ax, az, off, c); vtx(b, bx, bz, off, c); vtx(b, cx, cz, off, c);
   }
   // recursively bisect longest edge until all edges <= maxE
-  function drapeTri(b, ax, az, bx, bz, cx, cz, off, c, maxE = 4.2) {
+  // tol (round 6, lidar terrain): also bisect while the terrain under the triangle departs from its plane by > tol
+  // (edge midpoints + centroid), down to ~1 m edges, so big fills don't bridge over dips such as underpass cuts.
+  const flatErr = (ax, az, bx, bz, cx, cz) => {
+    const ha = H(ax, az), hb = H(bx, bz), hc = H(cx, cz);
+    return Math.max(Math.abs(H((ax + bx) / 2, (az + bz) / 2) - (ha + hb) / 2), Math.abs(H((bx + cx) / 2, (bz + cz) / 2) - (hb + hc) / 2),
+      Math.abs(H((cx + ax) / 2, (cz + az) / 2) - (hc + ha) / 2), Math.abs(H((ax + bx + cx) / 3, (az + bz + cz) / 3) - (ha + hb + hc) / 3));
+  };
+  function drapeTri(b, ax, az, bx, bz, cx, cz, off, c, maxE = 4.2, tol = 0) {
     const st = [ax, az, bx, bz, cx, cz];
     while (st.length) {
       const cz_ = st.pop(), cx_ = st.pop(), bz_ = st.pop(), bx_ = st.pop(), az_ = st.pop(), ax_ = st.pop();
       const lab = Math.hypot(bx_ - ax_, bz_ - az_), lbc = Math.hypot(cx_ - bx_, cz_ - bz_), lca = Math.hypot(ax_ - cx_, az_ - cz_);
       const m = Math.max(lab, lbc, lca);
-      if (m <= maxE) { tri(b, ax_, az_, bx_, bz_, cx_, cz_, off, c); continue; }
+      if (m <= maxE && (!tol || m < 1.1 || flatErr(ax_, az_, bx_, bz_, cx_, cz_) <= tol)) { tri(b, ax_, az_, bx_, bz_, cx_, cz_, off, c); continue; }
       if (m === lab) { const mx = (ax_ + bx_) / 2, mz = (az_ + bz_) / 2; st.push(ax_, az_, mx, mz, cx_, cz_, mx, mz, bx_, bz_, cx_, cz_); }
       else if (m === lbc) { const mx = (bx_ + cx_) / 2, mz = (bz_ + cz_) / 2; st.push(bx_, bz_, mx, mz, ax_, az_, mx, mz, cx_, cz_, ax_, az_); }
       else { const mx = (cx_ + ax_) / 2, mz = (cz_ + az_) / 2; st.push(cx_, cz_, mx, mz, bx_, bz_, mx, mz, ax_, az_, bx_, bz_); }
@@ -130,14 +137,14 @@ export function build(ctx) {
   }
   const cleanRing = r => { const o = r.map(([x, z]) => new THREE.Vector2(x, -z)); if (o.length > 1 && o[0].equals(o[o.length - 1])) o.pop(); return o; };
   // Polygon (with holes) draped on terrain at +off.
-  function fillPoly(key, outer, holes, off, color, maxE = 8) {
+  function fillPoly(key, outer, holes, off, color, maxE = 8, tol = 0.12) {
     const o = cleanRing(outer);
     if (o.length < 3) return;
     const h = (holes || []).map(cleanRing).filter(r => r.length >= 3);
     const all = o.concat(...h), b = buf(key);
     for (const [i, j, k] of THREE.ShapeUtils.triangulateShape(o, h)) {
       const p = all[i], q = all[j], r = all[k];
-      drapeTri(b, p.x, -p.y, q.x, -q.y, r.x, -r.y, off, color, maxE);
+      drapeTri(b, p.x, -p.y, q.x, -q.y, r.x, -r.y, off, color, maxE, tol);
     }
   }
   // A11's underpass decks carry the crossing rail/road: skip decals within S/2 of X along f
@@ -339,26 +346,53 @@ float vn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
         if (Math.abs(y(a, b) - y(a + 1, b + 1)) <= Math.abs(y(a + 1, b) - y(a, b + 1))) idx.push(p00, p01, p11, p00, p11, p10);
         else idx.push(p00, p01, p10, p10, p01, p11);
       }
-      // skirts hide cracks between resolutions
-      const skirt = (list) => {
-        const s0 = pos.length / 3;
-        for (const v of list) {
-          const px = pos[v * 3], py = pos[v * 3 + 1], pz = pos[v * 3 + 2];
-          const perim = px <= tb.x0 + 0.01 || px >= tb.x1 - 0.01 || pz <= tb.z0 + 0.01 || pz >= tb.z1 - 0.01;
-          pos.push(px, perim ? Math.min(py - 3, farY - 0.2) : py - 3, pz); nor.push(nor[v * 3], nor[v * 3 + 1], nor[v * 3 + 2]); col.push(col[v * 3], col[v * 3 + 1], col[v * 3 + 2]);
-        }
-        for (let q = 0; q + 1 < list.length; q++) idx.push(list[q], s0 + q, list[q + 1], list[q + 1], s0 + q, s0 + q + 1);
-      };
       const top = [], bot = [], left = [], right = [];
       for (let a = 0; a < W; a++) { top.push(base + a); bot.push(base + (is.length - 1) * W + a); }
       for (let b = 0; b < is.length; b++) { left.push(base + b * W); right.push(base + b * W + W - 1); }
       skirt(top); skirt(bot); skirt(left); skirt(right);
     }
-    // 4 m core (campus buildings), 8 m for the rest of the data bounds, 16 m beyond. Indices aligned to 4 nodes.
-    const al = (v, f) => f ? Math.floor(v / 4) * 4 : Math.ceil(v / 4) * 4;
+    // skirts hide cracks between resolutions
+    function skirt(list) {
+      const s0 = pos.length / 3;
+      for (const v of list) {
+        const px = pos[v * 3], py = pos[v * 3 + 1], pz = pos[v * 3 + 2];
+        const perim = px <= tb.x0 + 0.01 || px >= tb.x1 - 0.01 || pz <= tb.z0 + 0.01 || pz >= tb.z1 - 0.01;
+        pos.push(px, perim ? Math.min(py - 3, farY - 0.2) : py - 3, pz); nor.push(nor[v * 3], nor[v * 3 + 1], nor[v * 3 + 2]); col.push(col[v * 3], col[v * 3 + 1], col[v * 3 + 2]);
+      }
+      for (let q = 0; q + 1 < list.length; q++) idx.push(list[q], s0 + q, list[q + 1], list[q + 1], s0 + q, s0 + q + 1);
+    }
+    // Core: 2-node (2*cell) blocks; blocks the terrain marked fine (T.fineMask, see terrain.finalize) get full resolution.
+    function adaptive(j0, j1, i0, i1) {
+      const W = j1 - j0 + 1, vid = new Int32Array(W * (i1 - i0 + 1)).fill(-1), { fine, ncx } = T.fineMask;
+      const V = (i, j) => {
+        const k = (i - i0) * W + (j - j0);
+        if (vid[k] < 0) {
+          vid[k] = pos.length / 3;
+          const x = tb.x0 + j * cell, z = tb.z0 + i * cell;
+          pos.push(x, H(x, z), z); const n = nrm(x, z); nor.push(n[0], n[1], n[2]);
+          const c3 = 3 * (i * nx + j); col.push(nodeCol[c3], nodeCol[c3 + 1], nodeCol[c3 + 2]);
+        }
+        return vid[k];
+      };
+      const quad = (i, j, s) => {
+        const p00 = V(i, j), p10 = V(i, j + s), p01 = V(i + s, j), p11 = V(i + s, j + s), y = (p) => pos[p * 3 + 1];
+        if (Math.abs(y(p00) - y(p11)) <= Math.abs(y(p10) - y(p01))) idx.push(p00, p01, p11, p00, p11, p10);
+        else idx.push(p00, p01, p10, p10, p01, p11);
+      };
+      for (let i = i0; i < i1; i += 2) for (let j = j0; j < j1; j += 2) {
+        if (fine[(i >> 1) * ncx + (j >> 1)]) { quad(i, j, 1); quad(i, j + 1, 1); quad(i + 1, j, 1); quad(i + 1, j + 1, 1); }
+        else quad(i, j, 2);
+      }
+      const top = [], bot = [], left = [], right = [];
+      for (let j = j0; j <= j1; j += 2) { top.push(V(i0, j)); bot.push(V(i1, j)); }
+      for (let i = i0; i <= i1; i += 2) { left.push(V(i, j0)); right.push(V(i, j1)); }
+      skirt(top); skirt(bot); skirt(left); skirt(right);
+    }
+    // Core (campus): adaptive 4 m / 2 m (lidar detail), 8 m for the rest of the data bounds, 16 m beyond. Aligned to 8 nodes.
+    const al = (v, f) => f ? Math.floor(v / 8) * 8 : Math.ceil(v / 8) * 8;
     const ix = x => (x - tb.x0) / cell, iz = z => (z - tb.z0) / cell;
     const cl = (v, m) => Math.max(0, Math.min(m, v));
-    const jc0 = cl(al(ix(-500), 1), nx - 1), jc1 = cl(al(ix(350), 0), nx - 1), ic0 = cl(al(iz(-150), 1), nz - 1), ic1 = cl(al(iz(750), 0), nz - 1);
+    const jc0 = cl(al(ix(-500), 1), nx - 1), jc1 = cl(al(ix(350), 0), nx - 1), ic0 = cl(al(iz(-460), 1), nz - 1), ic1 = cl(al(iz(750), 0), nz - 1);
     const jm0 = cl(Math.min(jc0, al(ix(B.minX - 40), 1)), nx - 1), jm1 = cl(Math.max(jc1, al(ix(B.maxX + 40), 0)), nx - 1);
     const im0 = cl(Math.min(ic0, al(iz(B.minZ - 40), 1)), nz - 1), im1 = cl(Math.max(ic1, al(iz(B.maxZ + 40), 0)), nz - 1);
     const ring = (j0, j1, i0, i1, jj0, jj1, ii0, ii1, s) => { // rect [j0,j1]x[i0,i1] minus inner [jj0,jj1]x[ii0,ii1]
@@ -367,9 +401,9 @@ float vn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
       if (jj0 > j0) region(axis(j0, jj0, s), axis(ii0, ii1, s));
       if (jj1 < j1) region(axis(jj1, j1, s), axis(ii0, ii1, s));
     };
-    region(axis(jc0, jc1, 1), axis(ic0, ic1, 1));
-    ring(jm0, jm1, im0, im1, jc0, jc1, ic0, ic1, 2);
-    ring(0, nx - 1, 0, nz - 1, jm0, jm1, im0, im1, 4);
+    adaptive(jc0, jc1, ic0, ic1);
+    ring(jm0, jm1, im0, im1, jc0, jc1, ic0, ic1, 4);
+    ring(0, nx - 1, 0, nz - 1, jm0, jm1, im0, im1, 8);
     // far plane beyond the terrain bounds
     {
       const R = 6000, cx = (tb.x0 + tb.x1) / 2, cz = (tb.z0 + tb.z1) / 2, s0 = pos.length / 3;

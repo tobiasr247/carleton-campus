@@ -75,6 +75,9 @@ async function boot() {
   ctx.data = await res.json();
   loadmsg.textContent = 'Loading terrain…';
   ctx.terrain = await loadTerrain('data/terrain.json');
+  // Round 6 extras (optional): lidar deck heights along bridges, City of Ottawa street lights.
+  const opt = async (u) => { try { const r = await fetch(u); return r.ok ? await r.json() : null; } catch { return null; } };
+  [ctx.surface, ctx.streetlights] = await Promise.all([opt('data/surface.json'), opt('data/streetlights.json')]);
   // Round 4: grade roads (level across, smoothed along) before modules flatten/carve. Wide ways only: the grid is 4 m.
   const GRADE = /^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|service|living_street|pedestrian)(_link)?$/;
   for (const r of ctx.data.roads) {
@@ -94,6 +97,7 @@ async function boot() {
     try { mods[path] = await importRetry(path); if (mods[path].prepare) await mods[path].prepare(ctx); }
     catch (e) { reportError(path + ' prepare', e); }
   }
+  ctx.terrain.finalize(0.1); // heights are final: snap flat 4 m blocks so the adaptive ground mesh matches heightAt
   for (const path of MODULES) {
     loadmsg.textContent = `Building ${path.replace('./', '').replace('.js', '')}…`;
     await new Promise(r => setTimeout(r)); // let the message paint

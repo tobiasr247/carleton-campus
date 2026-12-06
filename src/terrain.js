@@ -129,7 +129,32 @@ export async function loadTerrain(url = 'data/terrain.json') {
       if (h[k] > y) h[k] = y;
     }
   }
-  return { heightAt, minUnder, maxUnder, flatten, carveLine, gradeRoad, lowerBelow, datum: t.datum, cell, bounds: { x0, z0, x1: x0 + (nx - 1) * cell, z1: z0 + (nz - 1) * cell } };
+  // After every prepare(): split the grid into 2x2-node blocks ("coarse cells", 2*cell wide). A block whose inner and
+  // edge-midpoint nodes are within `tol` of the plane through its corners becomes coarse: those nodes are snapped onto
+  // the corners' interpolation, so a 2-triangle mesh cell matches heightAt and shares edges with refined neighbours
+  // without cracks. Returns { fine: Uint8Array(ncx*ncz), ncx, ncz } (1 = render at full resolution).
+  let fineMask = null;
+  function finalize(tol = 0.1) {
+    const ncx = (nx - 1) >> 1, ncz = (nz - 1) >> 1, fine = new Uint8Array(ncx * ncz);
+    const H = (i, j) => h[i * nx + j];
+    for (let ci = 0; ci < ncz; ci++) for (let cj = 0; cj < ncx; cj++) {
+      const i = ci * 2, j = cj * 2, a = H(i, j), b = H(i, j + 2), c = H(i + 2, j), d = H(i + 2, j + 2);
+      const err = Math.max(Math.abs(H(i + 1, j + 1) - (a + b + c + d) / 4), Math.abs(H(i, j + 1) - (a + b) / 2),
+        Math.abs(H(i + 2, j + 1) - (c + d) / 2), Math.abs(H(i + 1, j) - (a + c) / 2), Math.abs(H(i + 1, j + 2) - (b + d) / 2));
+      fine[ci * ncx + cj] = err > tol ? 1 : 0;
+    }
+    for (let ci = 0; ci < ncz; ci++) for (let cj = 0; cj < ncx; cj++) {
+      if (fine[ci * ncx + cj]) continue;
+      const i = ci * 2, j = cj * 2, a = H(i, j), b = H(i, j + 2), c = H(i + 2, j), d = H(i + 2, j + 2);
+      h[i * nx + j + 1] = (a + b) / 2; h[(i + 2) * nx + j + 1] = (c + d) / 2;
+      h[(i + 1) * nx + j] = (a + c) / 2; h[(i + 1) * nx + j + 2] = (b + d) / 2;
+      // centre on the diagonal the mesh will use (same rule as ground.js: the flatter diagonal)
+      h[(i + 1) * nx + j + 1] = Math.abs(a - d) <= Math.abs(b - c) ? (a + d) / 2 : (b + c) / 2;
+    }
+    fineMask = { fine, ncx, ncz };
+    return fineMask;
+  }
+  return { heightAt, minUnder, maxUnder, flatten, carveLine, gradeRoad, lowerBelow, finalize, get fineMask() { return fineMask; }, datum: t.datum, cell, bounds: { x0, z0, x1: x0 + (nx - 1) * cell, z1: z0 + (nz - 1) * cell } };
 }
 
 export function inside(x, z, r) {

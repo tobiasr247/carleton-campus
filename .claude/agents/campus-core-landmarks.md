@@ -25,3 +25,4 @@ Your role: Dunton Tower, MacOdrum Library and the main quad.
 ## Lessons from your evaluations (training: follow these)
 - Use 2+ photos before setting a colour.
 - No Carleton logo or wordmark-style lettering; plain sans-serif signs only.
+- Derive levels from data (heightAt / lidar), never from old constants; then walk what you reshaped.

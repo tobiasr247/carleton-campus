@@ -36,6 +36,12 @@ crossing, bollard, gate: [[x,z]..], entrance: [[x,z,kind,name]..]}.
 Round 4 (user walk-through): main.js grades every vehicle road and the rail with `terrain.gradeRoad(pts, width)` (level
 across, smoothed along) BEFORE module prepare; `points` also has `signal`, `pedsignal`, `stop`. Stairs (structures.js)
 carve 0.5 m below their pitch and are solid stepped masses with cheek walls; never carve to exactly the stair surface.
+Round 6: terrain is **NRCan 1 m lidar DTM on a 2 m grid** (`tools/fetch_lidar.py` -> `tools/terrain.py`; old contour
+grid kept in data/ottawa/terrain_contour.json; `--contours` rebuilds it). After every prepare, main.js calls
+`terrain.finalize(0.1)`: flat 4 m blocks are snapped to their corners and `terrain.fineMask` says which blocks render at
+2 m (ground.js adaptive core mesh). `ctx.surface` = data/surface.json (lidar DSM deck heights per bridge way id:
+{s:[arc m], y:[deck y]}, tree canopy and post-2020 bridges make it noisy: fit robustly), `ctx.streetlights` =
+data/streetlights.json (City of Ottawa lights [x,z,poleH,head,poleType,lightType]). Credit OGL-Canada stays in index.html.
 Signs/lettering: plain sans-serif only, never Carleton logo or wordmark-style serif lettering. Scorecard: docs/AGENTS.md.
 
 ## Coordinates & data (data/campus.json)

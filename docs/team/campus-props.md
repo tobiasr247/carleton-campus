@@ -7,6 +7,7 @@ Street furniture, lamps, signals, signs. Owns: src/props.js. Agent definition: `
 |---|---|---|
 | r3 | A | Hit budgets, measured in-browser |
 | r4 | A | Signals well placed; dropped props on stairs and counted them |
+| r6 | A | Lamps off every road/path (0 in ribbons, counted), City of Ottawa lights merged with head styles |
 
 ## Lessons (carried into every brief)
-- (none yet)
+- Match clearance margins to the widths the ground actually renders, so surveyed positions aren't dropped needlessly.

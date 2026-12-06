@@ -41,7 +41,7 @@ Then open http://localhost:8173. To rebuild the map data from OpenStreetMap, see
 
 Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), under the ODbL.
 
-Building heights: contains information licensed under the [Open Government Licence – City of Ottawa](https://ottawa.ca/en/city-hall/open-transparent-and-accountable-government/open-data/open-data-licence-version-20) (3D Buildings LOD1, 2020 LiDAR). Rendering with [three.js](https://threejs.org).
+Building heights: contains information licensed under the [Open Government Licence – City of Ottawa](https://ottawa.ca/en/city-hall/open-transparent-and-accountable-government/open-data/open-data-licence-version-20) (3D Buildings LOD1, 2020 LiDAR; Street Lights). Terrain and bridge-deck heights: contains information licensed under the [Open Government Licence – Canada](https://open.canada.ca/en/open-government-licence-canada) (NRCan HRDEM 1 m lidar DTM/DSM, City of Ottawa 2020 lidar). Rendering with [three.js](https://threejs.org).
 
 This is a fan project. It is not affiliated with or endorsed by Carleton University.
 
