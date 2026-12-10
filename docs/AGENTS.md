@@ -87,3 +87,10 @@ Locks, AT bridge and rail bridge fixed by the orchestrator. Lessons: (1) a "stuc
 colliders before fixing anything; (2) walk *past* a bridge end: the rail deck was fine at its own ends but dove into a lidar
 hole at the abutment, which only showed as a 12 % rail grade; (3) an embankment fill must be checked against paths passing
 under the bridge end (the first fill raised the river pathway 4 m).
+
+## Round 7 (2026-12-10): fidelity pass
+Grades: A4 A- · A6 B+ · A7 A- · A11 B+ (details in docs/team/). Orchestrator lessons: (1) data first again: the lidar canopy
+turned "add more trees" into a measured 11.5k-crown layer; (2) an agent editing a file it doesn't own introduced a TDZ crash
+that hid all slope walls — always read the console after integrating, warnings and errors both; (3) the browser pane runs no
+rAF while covered: use `?tick` for automated walks; (4) a "stuck" walk can be the route, not the geometry — derive the
+stair axis from its floor ring before calling it broken.

@@ -9,8 +9,10 @@ Dunton Tower, MacOdrum Library and the main quad. Owns: src/landmarks/core.js. A
 | r3w3 | A- | 2 photos per colour, camera from data, finished features |
 | r4 | A- | Quad steps up to the library plaza; used a wordmark-like serif sign |
 | r6 | A- | Re-derived the plaza from lidar, found the old code dug a 2-4 m trench; lawn keeps its relief; not walked |
+| r7 | B+ | Quad props/pavers/sculpture; library front left broken on pass 1; re-brief fixed it well (steps + ramp walked) but its structures.js edit threw a TDZ error that hid every slope wall |
 
 ## Lessons (carried into every brief)
 - Use 2+ photos before setting a colour.
 - No Carleton logo or wordmark-style lettering; plain sans-serif signs only.
 - Derive levels from data (heightAt / lidar), never from old constants; then walk what you reshaped.
+- After every edit, load the page and read the console: a const used by a function that runs earlier is a TDZ crash.

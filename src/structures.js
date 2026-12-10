@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { LOCK_WAYS, LOCK_STEPS } from './locks.js'; // Hartwells gate walkways + their steps: locks.js
 
-const COLORS = { conc: '#bdbab2', concDark: '#a39f97', metal: '#2e3135', wood: '#8b6b46', asphalt: '#3d3f43', ballast: '#8a857d', steel: '#454c55', path: '#b2afa8', tread: '#c9c5bc', riser: '#8f8b84', soffit: '#4b4c50', wallDark: '#b9b5aa', stone: '#8e8a82', limestone: '#c9c2b0', brick: '#9a5a45' };
+const COLORS = { conc: '#bdbab2', concDark: '#a39f97', metal: '#2e3135', wood: '#8b6b46', asphalt: '#3d3f43', ballast: '#8a857d', steel: '#454c55', path: '#b2afa8', tread: '#c9c5bc', riser: '#6a665f', soffit: '#4b4c50', wallDark: '#b9b5aa', stone: '#8e8a82', limestone: '#c9c2b0', brick: '#9a5a45' };
 const CAR = new Set(['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'unclassified', 'residential', 'service', 'trunk_link', 'primary_link', 'secondary_link', 'tertiary_link', 'living_street']);
 const plans = [];
 const flights = [];
@@ -183,7 +183,12 @@ function planFlight(ctx, spec) {
   for (let i = 0; i < pts.length - 1; i++) {
     const p = pts[i], q = pts[i + 1], ls = S[i + 1] - S[i], ns = segSteps[i];
     if (ramp) { const y1 = y + rise * ls / L; pieces.push({ type: 'ramp', x0: p[0], z0: p[1], x1: q[0], z1: q[1], y0: y, y1, ns: 1 }); y = y1; continue; }
-    const k = Math.ceil(ns / 12), land = k > 1 ? 1.3 : 0, run = (ls - (k - 1) * land) / k;
+    let k = Math.ceil(ns / 12), land = k > 1 ? 1.3 : 0;
+    if (k > 1 && (ls - (k - 1) * land) / ns < 0.28) { // a landing must not squeeze the treads below ~0.28 m deep
+      land = Math.min(1.3, Math.max(0, (ls - 0.28 * ns) / (k - 1)));
+      if (land < 0.5) { k = 1; land = 0; }
+    }
+    const run = (ls - (k - 1) * land) / k;
     if (run < 0.3) { const y1 = y + rps * ns; pieces.push({ type: 'flight', x0: p[0], z0: p[1], x1: q[0], z1: q[1], y0: y, y1, ns }); y = y1; continue; }
     const u = unit(p, q);
     let at = 0, left = ns;
@@ -253,6 +258,19 @@ function carveFlights(ctx) {
   // only push ground DOWN under each flight (to 0.15 m below the treads), so it cannot bury anything else.
   // Skips ground on OTHER flights' landing pads, so a lower neighbour can't sink someone else's landing.
   for (const [fl, pc] of all) T.lowerBelow(pc.x0, pc.z0, pc.x1, pc.z1, fl.w, pc.y0 - 0.15, pc.y1 - 0.15, undefined, 'sides');
+  // Round 7 (A11): landings and the 2.2 m aprons get the same lower-only guarantee (0.15 / 0.1 m of slack absorbs terrain.finalize's
+  // 0.1 m snap), so no grass can poke through any tread, landing or apron.
+  for (const fl of flights) {
+    for (const pc of fl.pieces) if (pc.type === 'landing') T.lowerBelow(pc.x0, pc.z0, pc.x1, pc.z1, fl.w + 0.3, pc.y0 - 0.15, pc.y1 - 0.15, undefined, 'sides');
+    for (const [pi, pad] of fl.pads.entries()) {
+      const k = Math.min(2.2, Math.hypot(pad.x1 - pad.x0, pad.z1 - pad.z0));
+      const ax = pi === 0 ? pad.x1 - pad.dx * k : pad.x0, az = pi === 0 ? pad.z1 - pad.dz * k : pad.z0;
+      const ex = ax + pad.dx * k, ez = az + pad.dz * k, Te = H(pi === 0 ? ax : ex, pi === 0 ? az : ez) + 0.04;
+      pad.yo = Te < pad.y - 0.05 && Te > pad.y - 0.5 ? Te : pad.y; // apron outer end meets the ground it leads to (a path joining there has no step)
+      const yA = pi === 0 ? pad.yo : pad.y, yB = pi === 0 ? pad.y : pad.yo;
+      T.lowerBelow(ax, az, ex, ez, fl.w + 0.4, yA - 0.1, yB - 0.1);
+    }
+  }
   let bad = 0; for (const [fl, pc] of all) if (flightOvershoot(H, fl, pc) > 0) bad++;
   flightStats.buriedPieces = bad;
 }
@@ -306,6 +324,21 @@ export async function prepare(ctx) {
   ctx.structures = { plans, feats, skipped, flights, flightStats, fenceStats, station, bridgeReport }; // debug / other modules
 }
 
+// Round 7 (A11): locks.js re-cuts the canal chambers and flattens the bank stair tops after every prepare; re-assert the
+// lower-only guarantee on those flights (narrow margin: never dent the lock aprons) so no grass pokes through the top treads.
+export function afterPrepare(ctx) {
+  const T = ctx.terrain;
+  for (const fl of flights) {
+    for (const pc of fl.pieces) T.lowerBelow(pc.x0, pc.z0, pc.x1, pc.z1, fl.w + 0.3, pc.y0 - 0.15, pc.y1 - 0.15, 1.0, 'sides');
+    for (const [pi, pad] of fl.pads.entries()) {
+      const k = Math.min(2.2, Math.hypot(pad.x1 - pad.x0, pad.z1 - pad.z0));
+      const ax = pi === 0 ? pad.x1 - pad.dx * k : pad.x0, az = pi === 0 ? pad.z1 - pad.dz * k : pad.z0;
+      const yo = pad.yo ?? pad.y, yA = pi === 0 ? yo : pad.y, yB = pi === 0 ? pad.y : yo;
+      T.lowerBelow(ax, az, ax + pad.dx * k, az + pad.dz * k, fl.w + 0.4, yA - 0.16, yB - 0.16, 0.6);
+    }
+  }
+}
+
 function polyArea(r) { let a = 0; for (let i = 0; i < r.length; i++) { const j = (i + 1) % r.length; a += r[i][0] * r[j][1] - r[j][0] * r[i][1]; } return a / 2; }
 // Reject features that fight existing geometry.
 function conflict(ctx, f) {
@@ -335,15 +368,20 @@ function planStairs(ctx) {
     if (r.kind !== 'steps' || r.campusTunnel || r.tunnel) continue;
     if (r.id === 282079591) continue; // A6 owns the MacOdrum entrance steps
     if (LOCK_STEPS.has(r.id)) continue; // steps onto the Hartwells gate walkways: locks.js
+    if (!(r.steps > 0) && r.pts.length > 3 && dist(r.pts[0], r.pts[r.pts.length - 1]) < 0.5) continue; // closed zero-step loop (1112174773): a ring of ramps, not a flight
     if (r.id === 29570485 && !noStation) continue;  // Nicol stairs into the station underpass: planStation()
     const p = r.pts[0]; if (Math.abs(p[0]) > 700 || Math.abs(p[1]) > 800) continue; // off campus
     planFlight(ctx, { id: r.id, pts: r.pts, width: r.width, steps: r.steps, incline: r.incline, covered: r.covered });
   }
 }
+const A6_OWNED = new Set(['macodrum-quad-ramp', 'macodrum-ramp-wall', 'quad-seating-steps']);
 function prepareFeatures(ctx) {
   const H = ctx.terrain.heightAt;
   feats = feats.filter(f => {
     if (!f.pts || f.pts.length < 2) return false;
+    // Round 7 (A6): the library NW plaza edge (broad steps, switchback ramp, limestone wall) is built from lidar by landmarks/core.js;
+    // these three guessed features (straight ramp inside the plaza, seating tiers that dug pits + a shelf) are retired.
+    if (A6_OWNED.has(f.id)) { skipped.push(f.id + ': built by core.js (lidar-derived plaza edge)'); return false; }
     const why = conflict(ctx, f);
     if (why) { skipped.push(f.id + ': ' + why); return false; }
     return true;
@@ -637,7 +675,6 @@ export function build(ctx) {
   keepOut = null; fenceStats.data = 0; fenceStats.drawn = 0; brickGeos.length = 0;
   const guard = (name, fn) => { try { fn(); } catch (e) { console.error('structures: ' + name, e); } };
 
-  flights.forEach((fl, i) => guard('flight ' + i, () => flightBuild(fl)));
   plans.forEach((p, i) => guard('underpass ' + i, () => underpass(p)));
   guard('station underpass', stationBuild);
   data.roads.forEach((r, i) => {
@@ -649,6 +686,7 @@ export function build(ctx) {
   data.barriers.forEach((b, i) => guard('barrier ' + i, () => barrier(b)));
   feats.forEach(f => guard('feature ' + f.id, () => feature(f)));
   guard('slope walls', slopeWalls);
+  flights.forEach((fl, i) => guard('flight ' + i, () => flightBuild(fl))); // after the features: snapTop() looks for their plaza floors
 
   // ---- merge + add
   const mats = {
@@ -661,6 +699,8 @@ export function build(ctx) {
     asphalt: new THREE.MeshStandardMaterial({ color: COLORS.asphalt, roughness: 0.95, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }),
     ballast: new THREE.MeshStandardMaterial({ color: COLORS.ballast, roughness: 1, side: THREE.DoubleSide }),
     riser: new THREE.MeshStandardMaterial({ color: COLORS.riser, roughness: 0.95, side: THREE.DoubleSide }),
+    nosing: new THREE.MeshStandardMaterial({ color: '#e4e1d8', roughness: 0.9, side: THREE.DoubleSide }),
+    rail: new THREE.MeshStandardMaterial({ color: 0x0c0d0f, roughness: 0.5, metalness: 0.35, side: THREE.DoubleSide }),
     tread: new THREE.MeshStandardMaterial({ color: COLORS.tread, roughness: 0.9, side: THREE.DoubleSide }),
     soffit: new THREE.MeshStandardMaterial({ color: COLORS.soffit, roughness: 1, side: THREE.DoubleSide }),
     wallDark: new THREE.MeshStandardMaterial({ color: COLORS.wallDark, roughness: 0.95, side: THREE.DoubleSide }),
@@ -690,8 +730,36 @@ export function build(ctx) {
   }
 
   // ============================================================ stairs (round 4: embedded flights)
+  // Round 7 (A11): another module's floor (a podium / plaza registered earlier) can sit right at a flight's top. Where it is within
+  // +/-0.5 m of the top tread, stretch the flight so it arrives exactly on that floor (rise per step stays <= 0.2 m).
+  function snapTop(fl) {
+    const hi = fl.pads[1], last = fl.pieces[fl.pieces.length - 1];
+    const Ll = Math.hypot(last.x1 - last.x0, last.z1 - last.z0) || 1, ux = (last.x1 - last.x0) / Ll, uz = (last.z1 - last.z0) / Ll;
+    let best = null, edge = null;
+    for (let u = Ll * 0.3; u <= Ll + 1.4; u += 0.1) { // walk the centreline: the first other-module floor near the top height
+      const x = last.x0 + ux * u, z = last.z0 + uz * u;
+      for (const f of ctx.floors) {
+        if (f.kind === 'stairs' || !inRing(x, z, f.ring)) continue;
+        const h = f.heightAt(x, z);
+        if (h > fl.highY - 0.5 && h < fl.highY + 0.5 && (best === null || h > best)) { best = h; if (edge === null) edge = u; }
+      }
+      if (edge !== null && u > edge + 0.5) break;
+    }
+    if (best === null) return;
+    const steps = fl.pieces.reduce((a, pc) => a + (pc.type === 'flight' ? pc.ns : 0), 0), rise = best - fl.lowY;
+    if (rise < 0.2) return;
+    const trunc = edge !== null && edge < Ll - 0.3 && last.type === 'flight' && edge >= Math.max(0.26 * last.ns, 0.5 * Ll);
+    if (steps && rise / steps > 0.2) return;
+    if (Math.abs(best - fl.highY) < 0.02 && !trunc) return;
+    const k = rise / (fl.highY - fl.lowY);
+    for (const pc of fl.pieces) { pc.y0 = fl.lowY + (pc.y0 - fl.lowY) * k; pc.y1 = fl.lowY + (pc.y1 - fl.lowY) * k; }
+    if (trunc) { last.x1 = last.x0 + ux * edge; last.z1 = last.z0 + uz * edge; hi.x0 = last.x1; hi.z0 = last.z1; hi.skip = true; } // the flight ends where the podium begins
+    hi.y = best; fl.highY = best; fl.rise = rise; fl.snapped = (fl.snapped || 0) + 1; if (trunc) fl.truncated = +edge.toFixed(2);
+  }
   function flightBuild(fl) {
-    const w = fl.w, hw = w / 2;
+    guard('snapTop', () => snapTop(fl));
+    const w = fl.w, hw = w / 2, railed = fl.rise > 0.4 && !fl.noRail;
+    fl.walls = [];
     for (const pc of fl.pieces) {
       const ls = Math.hypot(pc.x1 - pc.x0, pc.z1 - pc.z0); if (ls < 0.2) continue;
       const dx = (pc.x1 - pc.x0) / ls, dz = (pc.z1 - pc.z0) / ls, phi = -Math.atan2(dz, dx), sx = -dz, sz = dx;
@@ -702,29 +770,46 @@ export function build(ctx) {
       if (pc.type !== 'flight') {
         prof('tread', [[0, base], [ls, base], [ls, y1], [0, y0]], w, 0, x0, z0, phi);
       } else {
+        // solid stepped mass (dark risers), a light tread plate per step that overhangs the riser, and a pale nosing line on its front edge
         const ns = pc.ns, ys = i => y0 + R * i / ns, prf = [[0, base], [ls, base], [ls, ys(ns)]];
         for (let i = ns - 1; i >= 0; i--) { prf.push([ls * i / ns, ys(i + 1)]); if (i > 0) prf.push([ls * i / ns, ys(i)]); }
         prf.push([0, ys(0)]);
         prof('riser', prf.filter((p, i) => i === 0 || Math.hypot(p[0] - prf[i - 1][0], p[1] - prf[i - 1][1]) > 1e-4), w, 0, x0, z0, phi);
-        for (let i = 0; i < ns; i++) prof('tread', [[ls * i / ns - 0.03, ys(i + 1)], [ls * (i + 1) / ns, ys(i + 1)], [ls * (i + 1) / ns, ys(i + 1) + 0.05], [ls * i / ns - 0.03, ys(i + 1) + 0.05]], w + 0.02, 0, x0, z0, phi);
+        for (let i = 0; i < ns; i++) {
+          const u0 = ls * i / ns, u1 = ls * (i + 1) / ns, yt = ys(i + 1);
+          prof('tread', [[u0 - 0.035, yt], [u1, yt], [u1, yt + 0.05], [u0 - 0.035, yt + 0.05]], w + 0.02, 0, x0, z0, phi);
+          prof('nosing', [[u0 - 0.035, yt + 0.05], [u0 + 0.06, yt + 0.05], [u0 + 0.06, yt + 0.064], [u0 - 0.035, yt + 0.064]], w + 0.02, 0, x0, z0, phi);
+        }
       }
-      // cheek / retaining walls: top = max(pitch + 0.32, ground beside), bottom below both
+      // cheek / retaining walls (0.24 thick, pale cap): top = max(pitch + 0.32, ground beside + 0.06), bottom below both
       const m = Math.max(2, Math.ceil(ls / 1.2));
       for (const sg of [-1, 1]) {
-        const line = [], yb = [], yt = [];
+        const line = [], yb = [], yt = [], pit = [];
         for (let k = 0; k <= m; k++) {
           const t = k / m, px = x0 + dx * ls * t + sx * sg * (hw + 0.12), pz = z0 + dz * ls * t + sz * sg * (hw + 0.12);
-          const pitch = y0 + R * t, gs = H(px + sx * sg * 1.6, pz + sz * sg * 1.6);
-          line.push([px, pz]); yt.push(Math.max(pitch + 0.32, gs + 0.06)); yb.push(Math.min(pitch - 0.6, gs - 0.3));
+          const pitch = y0 + R * t, gs = Math.max(H(px + sx * sg * 1.6, pz + sz * sg * 1.6), H(px + sx * sg * 0.5, pz + sz * sg * 0.5), H(px, pz));
+          line.push([px, pz]); pit.push(pitch); yt.push(Math.max(pitch + 0.32, gs + 0.06)); yb.push(Math.min(pitch - 0.6, gs - 0.3));
         }
         strip('conc', line, yb, yt, 0.12);
+        strip('nosing', line, yt, yt.map(v => v + 0.05), 0.17);
+        fl.walls.push({ line, yt });
+        if (railed) { // black steel handrail on the wall: top rail 1.0 m above the pitch line, mid rail, posts at each sample
+          for (let k = 0; k <= m; k++) {
+            if (yt[k] > pit[k] + 0.8) continue; // wall is a retaining bank here: nothing to hold
+            bar('rail', line[k][0], yt[k] + 0.02, line[k][1], line[k][0], pit[k] + 1.0, line[k][1], 0.05);
+            if (k < m && yt[k + 1] <= pit[k + 1] + 0.8) {
+              bar('rail', line[k][0], pit[k] + 1.0, line[k][1], line[k + 1][0], pit[k + 1] + 1.0, line[k + 1][1], 0.06);
+              bar('rail', line[k][0], pit[k] + 0.62, line[k][1], line[k + 1][0], pit[k + 1] + 0.62, line[k + 1][1], 0.035);
+            }
+          }
+        }
       }
-      if (Math.abs(R) > 0.4 && !fl.noRail) {
-        for (const sg of [-1, 1]) {
-          const ox = sx * sg * (hw + 0.12), oz = sz * sg * (hw + 0.12), px = x0 + ox, pz = z0 + oz, qx = pc.x1 + ox, qz = pc.z1 + oz;
-          bar('metal', px, y0 + 1.0, pz, qx, y1 + 1.0, qz, 0.06);
-          const np = Math.max(1, Math.round(ls / 3));
-          for (let k = 0; k <= np; k++) { const t = k / np; bar('metal', px + (qx - px) * t, y0 + R * t + 0.3, pz + (qz - pz) * t, px + (qx - px) * t, y0 + R * t + 1.0, pz + (qz - pz) * t, 0.06); }
+      if (railed && w > 3) { // centre rail on wide flights
+        const mc = Math.max(1, Math.round(ls / 2.4));
+        for (let k = 0; k <= mc; k++) {
+          const t = k / mc, px = x0 + dx * ls * t, pz = z0 + dz * ls * t, py = y0 + R * t;
+          bar('rail', px, py - 0.02, pz, px, py + 1.0, pz, 0.05);
+          if (k < mc) { const t2 = (k + 1) / mc; bar('rail', px, py + 1.0, pz, x0 + dx * ls * t2, y0 + R * t2 + 1.0, z0 + dz * ls * t2, 0.06); }
         }
       }
       if (fl.covered) {
@@ -736,18 +821,47 @@ export function build(ctx) {
       const half = pc.type === 'flight' ? R / pc.ns / 2 : 0;
       ctx.floors.push({ ring, kind: 'stairs', heightAt: (x, z) => y0 + R * clamp(((x - x0) * dx + (z - z0) * dz) / ls, 0, 1) + half });
     }
+    // bends: consecutive pieces are rectangles, so the outer side of a bend has a wedge hole. Fill it with a level prism (mass + floor
+    // + a short cheek wall) at the joint height so the player never falls through the corner.
+    for (let i = 0; i + 1 < fl.pieces.length; i++) {
+      const a = fl.pieces[i], b = fl.pieces[i + 1];
+      const la = Math.hypot(a.x1 - a.x0, a.z1 - a.z0), lb = Math.hypot(b.x1 - b.x0, b.z1 - b.z0); if (la < 0.2 || lb < 0.2) continue;
+      const da = [(a.x1 - a.x0) / la, (a.z1 - a.z0) / la], db = [(b.x1 - b.x0) / lb, (b.z1 - b.z0) / lb];
+      if (Math.abs(da[0] * db[1] - da[1] * db[0]) < 0.06) continue; // straight enough
+      const V = [a.x1, a.z1], yj = a.y1;
+      const inPiece = (q, pc, l, d) => { const u = (q[0] - pc.x0) * d[0] + (q[1] - pc.z0) * d[1], v = -(q[0] - pc.x0) * d[1] + (q[1] - pc.z0) * d[0]; return u > -0.01 && u < l + 0.01 && Math.abs(v) < hw - 0.01; };
+      for (const sg of [-1, 1]) {
+        const A = [V[0] - da[1] * hw * sg, V[1] + da[0] * hw * sg], B = [V[0] - db[1] * hw * sg, V[1] + db[0] * hw * sg];
+        const cen = [(V[0] + A[0] + B[0]) / 3, (V[1] + A[1] + B[1]) / 3];
+        if (inPiece(cen, a, la, da) || inPiece(cen, b, lb, db)) continue; // inner side of the bend: already covered
+        const tri = [V, A, B];
+        const g = new THREE.ExtrudeGeometry(new THREE.Shape(tri.map(q => new THREE.Vector2(q[0], -q[1]))), { depth: 1.0, bevelEnabled: false });
+        g.rotateX(-Math.PI / 2); g.translate(0, yj - 1.0, 0); // same extrude trick as buildings: footprint at y = 0, height along +y
+        put('tread', g);
+        ctx.floors.push({ ring: tri, kind: 'stairs', heightAt: () => yj });
+        const Aw = [V[0] - da[1] * (hw + 0.12) * sg, V[1] + da[0] * (hw + 0.12) * sg], Bw = [V[0] - db[1] * (hw + 0.12) * sg, V[1] + db[0] * (hw + 0.12) * sg];
+        strip('conc', [Aw, Bw], [yj - 0.6, yj - 0.6], [yj + 0.32, yj + 0.32], 0.12);
+        strip('nosing', [Aw, Bw], [yj + 0.32, yj + 0.32], [yj + 0.37, yj + 0.37], 0.17);
+      }
+    }
     // level aprons (2 m) straight out from the bottom step and past the top step
     for (const pad of fl.pads) {
+      if (pad.skip) continue;
       const len = Math.hypot(pad.x1 - pad.x0, pad.z1 - pad.z0), k = Math.min(2.2, len), phi = -Math.atan2(pad.dz, pad.dx);
       const ax = pad.x0 === pad.x1 && pad.z0 === pad.z1 ? pad.x0 : (pad === fl.pads[0] ? pad.x1 - pad.dx * k : pad.x0);
       const az = pad === fl.pads[0] ? pad.z1 - pad.dz * k : pad.z0;
       const ab = Math.min(pad.y - 0.8, H(ax, az) - 0.4, H(ax + pad.dx * k, az + pad.dz * k) - 0.4);
-      prof('tread', [[0, ab], [k, ab], [k, pad.y + 0.02], [0, pad.y + 0.02]], w + 0.4, 0, ax, az, phi);
-      { const sx2 = -pad.dz * (w + 0.4) / 2, sz2 = pad.dx * (w + 0.4) / 2, ex = ax + pad.dx * k, ez = az + pad.dz * k, yy = pad.y + 0.02;
-        ctx.floors.push({ ring: [[ax + sx2, az + sz2], [ex + sx2, ez + sz2], [ex - sx2, ez - sz2], [ax - sx2, az - sz2]], kind: 'stairs', heightAt: () => yy }); }
+      // the apron's outer end meets the ground it leads to (when that is up to 0.9 m lower), so a path joining here has no step
+      const low = pad === fl.pads[0];
+      const yo = Math.min(pad.yo ?? pad.y, pad.y);
+      const yA = low ? yo : pad.y, yB = low ? pad.y : yo; // height at u = 0 (x0 side) and u = k
+      prof('tread', [[0, Math.min(ab, yA - 0.3)], [k, Math.min(ab, yB - 0.3)], [k, yB], [0, yA]], w + 0.4, 0, ax, az, phi);
+      { const sx2 = -pad.dz * (w + 0.4) / 2, sz2 = pad.dx * (w + 0.4) / 2, ex = ax + pad.dx * k, ez = az + pad.dz * k;
+        ctx.floors.push({ ring: [[ax + sx2, az + sz2], [ex + sx2, ez + sz2], [ex - sx2, ez - sz2], [ax - sx2, az - sz2]], kind: 'stairs', heightAt: (x, z) => yA + (yB - yA) * clamp(((x - ax) * pad.dx + (z - az) * pad.dz) / k, 0, 1) }); }
     }
     // retaining walls beside the top / bottom landing pads where the ground is higher than the pad
     for (const pad of fl.pads) {
+      if (pad.skip) continue;
       const sx = -pad.dz, sz = pad.dx, len = Math.hypot(pad.x1 - pad.x0, pad.z1 - pad.z0);
       for (const sg of [-1, 1]) {
         const line = [], yb = [], yt = [];
@@ -1137,8 +1251,27 @@ export function build(ctx) {
     }
   }
 
+  // Round 7 (A11): is (x,z) on a stair flight, its landings or its 2.2 m aprons (+ margin m)? Used to keep slope walls off flights.
+  function nearFlight(x, z, m) {
+    const hit = (x0, z0, x1, z1, hw) => {
+      const L = Math.hypot(x1 - x0, z1 - z0); if (L < 0.05) return false;
+      const dx = (x1 - x0) / L, dz = (z1 - z0) / L, u = (x - x0) * dx + (z - z0) * dz, v = -(x - x0) * dz + (z - z0) * dx;
+      return u > -m && u < L + m && Math.abs(v) < hw + m;
+    };
+    for (const fl of flights) {
+      for (const pc of fl.pieces) if (hit(pc.x0, pc.z0, pc.x1, pc.z1, fl.w / 2 + 0.3)) return true;
+      for (const [pi, pad] of fl.pads.entries()) {
+        if (pad.skip) continue;
+        const k = Math.min(2.2, Math.hypot(pad.x1 - pad.x0, pad.z1 - pad.z0)), ax = pi === 0 ? pad.x1 - pad.dx * k : pad.x0, az = pi === 0 ? pad.z1 - pad.dz * k : pad.z0;
+        if (hit(ax, az, ax + pad.dx * k, az + pad.dz * k, fl.w / 2 + 0.3)) return true;
+      }
+    }
+    return false;
+  }
   // Stone retaining walls + black rail on the downhill side of paths where the ground drops > 0.6 m (library slope).
+  // Round 7 (A6): landmarks/core.js builds its own limestone wall, broad steps and ramp along the library NW plaza edge (ctx.coreZones).
   function slopeWalls() {
+    const inCoreZone = (x, z) => (ctx.coreZones || []).some(r => inRing(x, z, r)); // inside: slopeWalls runs before this line would (TDZ)
     const box = [-330, -180, 380, 570];
     for (const r of data.roads) {
       if (!['footway', 'path', 'pedestrian', 'cycleway'].includes(r.kind) || r.tunnel || r.bridge || r.campusTunnel || r.pts.length < 2) continue;
@@ -1160,7 +1293,7 @@ export function build(ctx) {
         };
         for (let i = 0; i < pts.length; i++) {
           const drop = H(pts[i][0], pts[i][1]) - H(pts[i][0] + n[i][0] * sg * (off + 1.5), pts[i][1] + n[i][1] * sg * (off + 1.5));
-          if (drop > 0.6) run.push(i); else flush();
+          if (drop > 0.6 && !nearFlight(pts[i][0] + n[i][0] * sg * off, pts[i][1] + n[i][1] * sg * off, 1.2) && !inCoreZone(pts[i][0] + n[i][0] * sg * off, pts[i][1] + n[i][1] * sg * off)) run.push(i); else flush(); // never across a stair flight
         }
         flush();
       }

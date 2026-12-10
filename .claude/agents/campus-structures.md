@@ -30,3 +30,4 @@ Your role: Stairs, bridges, underpasses, rail portals, walls and fences.
 - Never swallow errors as console.warn: use console.error so the red error box shows (a swallowed error hid all fences for a round).
 - Walk anything walkable in play mode (stairs, underpasses): collision and step-up, not just screenshots.
 - Identify a visual artifact by raycasting the pixel (mesh name + hit point) before guessing whose it is.
+- Re-run the named play walks on the final build before reporting.

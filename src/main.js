@@ -77,7 +77,7 @@ async function boot() {
   ctx.terrain = await loadTerrain('data/terrain.json');
   // Round 6 extras (optional): lidar deck heights along bridges, City of Ottawa street lights.
   const opt = async (u) => { try { const r = await fetch(u); return r.ok ? await r.json() : null; } catch { return null; } };
-  [ctx.surface, ctx.streetlights] = await Promise.all([opt('data/surface.json'), opt('data/streetlights.json')]);
+  [ctx.surface, ctx.streetlights, ctx.canopy] = await Promise.all([opt('data/surface.json'), opt('data/streetlights.json'), opt('data/canopy.json')]); // canopy: lidar tree crowns {trees:[[x,z,h,r]]} (tools/canopy.py)
   // Round 4: grade roads (level across, smoothed along) before modules flatten/carve. Wide ways only: the grid is 4 m.
   const GRADE = /^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|service|living_street|pedestrian)(_link)?$/;
   for (const r of ctx.data.roads) {
@@ -132,14 +132,16 @@ async function boot() {
   document.getElementById('loading').style.display = 'none';
 
   const clock = new THREE.Clock();
-  renderer.setAnimationLoop(() => {
+  const loop = () => {
     const dt = Math.min(clock.getDelta(), 0.05);
     const t = clock.elapsedTime;
     for (const fn of updaters) {
       try { fn(dt, t); } catch (e) { reportError('update', e); updaters.splice(updaters.indexOf(fn), 1); }
     }
     renderer.render(scene, camera);
-  });
+  };
+  // ?tick: test aid for automated walks in a background/covered tab, where requestAnimationFrame never fires
+  if (params.has('tick')) setInterval(loop, 33); else renderer.setAnimationLoop(loop);
   window.__ready = true; // headless screenshot hook
   if (params.has('stats')) { // ?stats: draw calls / triangles / fps overlay (top-left)
     const box = document.createElement('div');

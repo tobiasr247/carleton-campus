@@ -172,6 +172,31 @@ function libPlan(f, lb, plazaY) {
   return { lb, plazaY, rise, N, n, riser, o0, oS };
 }
 
+// North-west plaza edge (lidar: plaza E ~20.4 drops ~3.4 m to the quad lawn L ~17.0 along a straight line s = sE of the
+// library-front frame). Layout shared by prepare (terrain) and build (stone): broad steps + a two-leg switchback ramp.
+function nwLayout(f, nw) {
+  const { E, L, sE, oHi } = nw, TREAD = 0.3, LAND = 1.4, MAXR = 0.17;
+  const N = Math.max(2, Math.ceil((E - L) / MAXR)), riser = (E - L) / N, k = Math.ceil(N / 12), nf = Math.round(N / k);
+  const oS0 = 1.0, oS1 = 6.0;                       // broad steps (library-side cheek at oS0, ramp-side cheek at oS1)
+  const segs = []; let cur = sE, idx = 0;            // treads / landings walking outward (-s); y = top of each
+  for (let fl = 0; fl < k; fl++) {
+    const cnt = fl === k - 1 ? N - idx : nf;
+    for (let j = 1; j <= cnt; j++) {
+      idx++;
+      if (idx === N) break;                         // the last riser lands on the lawn
+      const last = j === cnt && fl < k - 1;         // end of a flight: a landing instead of a tread
+      const dep = last ? LAND : TREAD;
+      segs.push({ s0: cur - dep, s1: cur, y: nw.E - idx * riser, landing: last });
+      cur -= dep;
+    }
+  }
+  const sEnd = cur;
+  // Straight railed ramp beside the steps, running out over the lawn (Dunton's footprint closes the lawn at o ~ 14.6)
+  const oE = 14.4, oR0 = 8.0, oR1 = 10.4, sR = sE - 30.5, sRt = sE - 0.5;
+  const yR = (sv) => L + (Math.max(sR, Math.min(sRt, sv)) - sR) / (sRt - sR) * (E - L);
+  return { N, riser, k, segs, sEnd, oS0, oS1, oE, oR0, oR1, sR, sRt, yR, base: L - 0.5 };
+}
+
 export function prepare(ctx) {
   const { terrain, data } = ctx;
   const dun = data.buildings.find((b) => b.style === 'dunton');
@@ -189,8 +214,26 @@ export function prepare(ctx) {
     for (let s0 = -8; s0 <= 16; s0 += 2) foot.push(at(s0, Opl + 3));
     for (let s0 = -26; s0 <= 22; s0 += 2) edge.push(at(s0, Opl + 1));
     const Q = med(foot), E = Math.max(med(plaza), Q + 0.3);
-    terrain.flatten(f.rect(-26, 22, -2, Opl), E);
+    // NW plaza edge: measure the quad lawn below it (L), the edge line (sE) and how far the lawn pocket reaches (oHi)
+    const lawnS = [];
+    for (let s0 = -41; s0 <= -35; s0 += 1) for (let o0 = 2; o0 <= 20; o0 += 2) lawnS.push(at(s0, o0));
+    const Ln = med(lawnS), crosses = [];
+    for (let o0 = 4; o0 <= 20; o0 += 2) for (let s0 = -34; s0 <= -20; s0 += 0.25) if (at(s0, o0) >= (E + Ln) / 2) { crosses.push(s0); break; }
+    const sE = crosses.length ? med(crosses) : -28;
+    let oHi = 22.6;
+    for (let o0 = 10; o0 <= 30; o0 += 0.5) if (at(-35, o0) > Ln + 0.6) { oHi = o0 - 0.7; break; }
+    S.nw = { E, L: Ln, sE, oHi };
+    terrain.flatten(f.rect(sE - 1.2, 22, -2, Opl), E);
     S.lib = { E, Q, low: Math.min(Q, ...edge) };
+    { const Lz = nwLayout(f, S.nw); ctx.coreZones = [f.rect(Lz.sR - 1.5, sE + 1.5, -0.3, Lz.oE + 1.0)]; } // structures.js slopeWalls() keeps out of this zone
+    // terrain under the broad steps and the ramp legs never rises above the stone (lower-only; the plaza and the library are skipped)
+    {
+      const nw = S.nw, Lt = nwLayout(f, nw), sOf = (x, z) => (x - f.c[0]) * f.zd[0] + (z - f.c[1]) * f.zd[1];
+      const skipSteps = (x, z) => sOf(x, z) > sE + 0.2 || f.dist(x, z) < -0.3;   // steps: the plaza nodes under the first treads go down too
+      const low = (s0, s1, o0, o1, y0, y1, w, skip) => { const a = f.P2(s0, o0), b = f.P2(s1, o1); terrain.lowerBelow(a[0], a[1], b[0], b[1], w, y0 - 0.15, y1 - 0.15, 1.0, skip); };
+      const oc = (Lt.oS0 + Lt.oS1) / 2;
+      for (const sg of Lt.segs) low(sg.s1, sg.s0, oc, oc, sg.y, sg.y, Lt.oS1 - Lt.oS0, skipSteps);
+    }
   }
   if (dun) {
     // Dunton stands on a slope: the quad (SE) face is at lawn level, the other sides drop ~3 m. Level = median lidar height
@@ -295,6 +338,31 @@ const paverTex = () => tex(128, 128, (g, w, h) => {
   speckle(g, w, h, 300, '60,55,45', 0.05);
   g.fillStyle = '#a5a299'; g.fillRect(0, 0, w, 2); g.fillRect(0, 0, 2, h); g.fillRect(0, h / 2, w, 1); g.fillRect(w / 2, 0, 1, h);
 });
+// herringbone-ish red-brown clay pavers (quad centre; photo: Carleton_Quad_2020 shows a pinkish-tan paved square)
+const brickPaverTex = () => tex(256, 256, (g, w, h) => {
+  g.fillStyle = '#9a8f86'; g.fillRect(0, 0, w, h);
+  const cols = ['#b9806c', '#c08a74', '#b07663', '#c4927c', '#a96f5d'];
+  for (let y = 0; y < h; y += 16) for (let x = 0; x < w; x += 32) {
+    const o = (y / 16) % 2 ? 16 : 0;
+    g.fillStyle = cols[Math.floor(rnd() * cols.length)]; g.fillRect(x + o + 1, y + 1, 30, 14);
+  }
+  speckle(g, w, h, 300, '60,45,40', 0.06);
+});
+// random-ashlar grey limestone (MacOdrumLibrary_Carleton_2019 / MainQuad_Carleton_2019 retaining walls)
+const limestoneTex = () => tex(256, 256, (g, w, h) => {
+  g.fillStyle = '#7c7d79'; g.fillRect(0, 0, w, h);
+  const hs = [42, 28, 36, 22, 34, 40, 30, 24]; let y = 0;
+  for (const bh of hs) {
+    let x = -rnd() * 40;
+    while (x < w) {
+      const bw = 38 + rnd() * 52, tone = 138 + Math.floor(rnd() * 34);
+      g.fillStyle = `rgb(${tone},${tone + 1},${tone - 4})`; g.fillRect(x + 2, y + 2, bw - 3, bh - 3);
+      x += bw;
+    }
+    y += bh;
+  }
+  speckle(g, w, h, 500, '40,40,36', 0.08); speckle(g, w, h, 200, '230,230,220', 0.07);
+});
 const signTex = () => tex(1024, 256, (g, w, h) => {
   g.fillStyle = '#26282b'; g.fillRect(0, 0, w, h);
   g.fillStyle = '#c8102e'; g.fillRect(0, 0, 28, h);
@@ -335,6 +403,8 @@ export function build(ctx) {
     concrete: std({ color: 0xb9b6ad }),
     concreteDk: std({ color: 0x9d9a92 }),
     roof: std({ color: 0x5a5d60, roughness: 1 }),
+    concreteDS: std({ color: 0xb9b6ad, side: T.DoubleSide }),
+    limestone: std({ map: limestoneTex(), roughness: 1 }),
     metal: std({ color: 0x4a5058, roughness: 0.6, metalness: 0.3 }),
   };
   const add = (geos, mat, cast = true, y = 0) => {
@@ -346,6 +416,16 @@ export function build(ctx) {
     m.castShadow = cast; m.receiveShadow = true; m.position.y = y;
     root.add(m);
     return m;
+  };
+  // world-space UVs for stone walls: u along the wall (tangent t) or across it for end faces (n), v = y; tops use x,z
+  const limeUV = (g, t, n, k = 0.42) => {
+    const P = g.attributes.position, N = g.attributes.normal, uv = g.attributes.uv || (g.setAttribute('uv', new T.BufferAttribute(new Float32Array(P.count * 2), 2)), g.attributes.uv);
+    for (let i = 0; i < P.count; i++) {
+      const x = P.getX(i), y = P.getY(i), z = P.getZ(i);
+      if (Math.abs(N.getY(i)) > 0.6) uv.setXY(i, x * k, z * k);
+      else if (Math.abs(N.getX(i) * t[0] + N.getZ(i) * t[1]) > 0.7) uv.setXY(i, (x * n[0] + z * n[1]) * k, y * k);
+      else uv.setXY(i, (x * t[0] + z * t[1]) * k, y * k);
+    }
   };
   const strip = (g) => { // normalise attributes so geometries can be merged together
     for (const k of Object.keys(g.attributes)) if (!['position', 'normal', 'uv'].includes(k)) g.deleteAttribute(k);
@@ -488,7 +568,9 @@ export function build(ctx) {
     add(treads, M.concrete, true, 0);
     wl.push(sbox(-26, sS0 - 0.3, Opl - 0.4, Opl, lowY, lb), sbox(sS1 + 0.3, 22, Opl - 0.4, Opl, lowY, lb));   // front retaining walls
     for (const [a, c2] of [[sS0 - 0.3, sS0], [sS1, sS1 + 0.3]]) wl.push(prism(a, c2, [[Opl - 0.4, lowY], [oEnd + 0.3, lowY], [oEnd + 0.3, Q + 0.9], [Opl - 0.4, lb + 0.9]]));
-    add(wl, M.concreteDk, true, 0);
+    for (const g of wl) limeUV(g, f.zd, f.n);
+    add(wl, M.limestone, true, 0);
+    add([sbox(-26, sS0 - 0.3, Opl - 0.45, Opl + 0.06, lb, lb + 0.08), sbox(sS1 + 0.3, 22, Opl - 0.45, Opl + 0.06, lb, lb + 0.08)], M.concrete, true, 0); // coping
     // black rails: along the wall tops and both sides of the steps
     for (const [a, c2] of [[-26, sS0 - 0.3], [sS1 + 0.3, 22]]) {
       rails.push(sbox(a, c2, Opl - 0.25, Opl - 0.17, lb + 1.0, lb + 1.07));
@@ -508,6 +590,105 @@ export function build(ctx) {
     colliders.addPolygon(rect(sS0 - 0.3, sS0, Opl, oEnd + 0.3), lowY, lb + 0.9);
     colliders.addPolygon(rect(sS1, sS1 + 0.3, Opl, oEnd + 0.3), lowY, lb + 0.9);
     blocked.push(rect(-12, -3, -0.5, 3.5), rect(sS0 - 1, sS1 + 1, Opl - 1, oEnd + 1));
+
+    // ---- north-west plaza edge: dressed limestone retaining wall, broad steps down to the lawn, switchback ramp (lidar-derived)
+    if (S.nw) {
+      const nw = S.nw, Lt = nwLayout(f, nw), { E, L, sE } = nw, lowB = Lt.base;
+      const fbx = (s0, s1, o0, o1, y0, y1) => strip(frameBox(...P2((s0 + s1) / 2, (o0 + o1) / 2), phi, y0, s1 - s0, o1 - o0, y1 - y0));
+      const sOf = (x, z) => (x - f.c[0]) * f.zd[0] + (z - f.c[1]) * f.zd[1];
+      const stone = [], cope = [], conc = [], rl = [];
+      // rails: posts at each point + top and mid rail between them (points are [x, y, z] at deck level)
+      const rail = (pts3, h = 1.0) => {
+        for (const [x, y, z] of pts3) rl.push(strip(new T.BoxGeometry(0.06, h, 0.06).toNonIndexed().translate(x, y + h / 2, z)));
+        for (let i = 0; i < pts3.length - 1; i++) for (const hh2 of [h, h * 0.5]) {
+          const a = pts3[i], b = pts3[i + 1], dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], len = Math.hypot(dx, dy, dz);
+          const g = new T.BoxGeometry(len, 0.05, 0.05).toNonIndexed();
+          g.applyQuaternion(new T.Quaternion().setFromUnitVectors(new T.Vector3(1, 0, 0), new T.Vector3(dx / len, dy / len, dz / len)));
+          g.translate((a[0] + b[0]) / 2, (a[1] + b[1]) / 2 + hh2, (a[2] + b[2]) / 2);
+          rl.push(strip(g));
+        }
+      };
+      const railLine = (sc, o0, o1, yf, h = 1.0, dz = 2.4) => { // along o at constant s
+        const n = Math.max(1, Math.ceil(Math.abs(o1 - o0) / dz)), pts3 = [];
+        for (let i = 0; i <= n; i++) { const o = o0 + ((o1 - o0) * i) / n, [x, z] = P2(sc, o); pts3.push([x, yf(o), z]); }
+        rail(pts3, h);
+      };
+      // sloped slab (ramp leg / landing): top follows y0 -> y1 along the centre line, solid down to yb
+      const decks = [];
+      const slab = (x0, z0, y0, x1, z1, y1, w, yb) => {
+        const len = Math.hypot(x1 - x0, z1 - z0), ux = (x1 - x0) / len, uz = (z1 - z0) / len, px = -uz * w / 2, pz = ux * w / 2;
+        const al = [x0 + px, z0 + pz], ar = [x0 - px, z0 - pz], bl = [x1 + px, z1 + pz], br = [x1 - px, z1 - pz];
+        const V = (c, y) => [c[0], y, c[1]], pos = [];
+        const q = (a, b, c, d) => pos.push(...a, ...b, ...c, ...a, ...c, ...d);
+        q(V(al, y0), V(ar, y0), V(br, y1), V(bl, y1));              // top
+        q(V(al, yb), V(al, y0), V(bl, y1), V(bl, yb));              // left side
+        q(V(ar, y0), V(ar, yb), V(br, yb), V(br, y1));              // right side
+        q(V(al, yb), V(ar, yb), V(ar, y0), V(al, y0));              // start end
+        q(V(bl, y1), V(br, y1), V(br, yb), V(bl, yb));              // far end
+        const g = new T.BufferGeometry();
+        g.setAttribute('position', new T.Float32BufferAttribute(pos, 3));
+        const uv = []; for (let i = 0; i < pos.length; i += 3) uv.push(pos[i] * 0.5, pos[i + 2] * 0.5);
+        g.setAttribute('uv', new T.Float32BufferAttribute(uv, 2));
+        g.computeVertexNormals();
+        decks.push(g);
+      };
+      // -- retaining wall along the edge (steps cheeks cut it), coping, rail
+      const wallRange = (o0, o1) => {
+        stone.push(fbx(sE - 2.4, sE - 0.05, o0, o1, lowB, E));
+        cope.push(fbx(sE - 2.52, sE + 0.1, o0, o1, E, E + 0.08));
+        colliders.addPolygon(rect(sE - 2.45, sE - 0.2, o0, o1), lowB, E + 1.05);
+      };
+      wallRange(0, Lt.oS0 - 0.35);
+      wallRange(Lt.oS1 + 0.6, Lt.oR0 - 0.1);
+      wallRange(Lt.oR1 + 0.1, Lt.oE);
+      railLine(sE - 2.3, 0, Lt.oS0 - 0.35, () => E + 0.08);
+      railLine(sE - 2.3, Lt.oS1 + 0.6, Lt.oR0 - 0.1, () => E + 0.08);
+      railLine(sE - 2.3, Lt.oR1 + 0.1, Lt.oE, () => E + 0.08);
+      // -- broad steps: treads from lowB up (solid), cheek walls with a cap and stepped black rails
+      const trs = [], railW = [], railE = [];
+      for (const sg of Lt.segs) {
+        trs.push(fbx(sg.s0, sg.s1, Lt.oS0, Lt.oS1, lowB, sg.y));
+        const top = sg.y + 0.95;
+        for (const [oa, ob] of [[Lt.oS0 - 0.35, Lt.oS0], [Lt.oS1, Lt.oS1 + 0.6]]) { stone.push(fbx(sg.s0, sg.s1, oa, ob, lowB, top)); cope.push(fbx(sg.s0 - 0.02, sg.s1 + 0.02, oa - 0.04, ob + 0.04, top, top + 0.07)); }
+        [Lt.oS0 - 0.17, Lt.oS1 + 0.3].forEach((o, i) => { const [x, z] = P2((sg.s0 + sg.s1) / 2, o); (i ? railE : railW).push([x, top + 0.07, z]); });
+        // a darker nosing line on each tread edge
+        if (!sg.landing) cope.push(fbx(sg.s0, sg.s0 + 0.035, Lt.oS0, Lt.oS1, sg.y, sg.y + 0.012));
+      }
+      rail(railW, 0.9); rail(railE, 0.9);
+      for (const [oa, ob] of [[Lt.oS0 - 0.35, Lt.oS0], [Lt.oS1, Lt.oS1 + 0.6]]) {
+        colliders.addPolygon(rect(Lt.sEnd, sE + 0.1, oa, ob), lowB, E + 1.05);
+        stone.push(fbx(sE - 0.05, sE + 0.05, oa, ob, lowB, E));
+      }
+      add(trs, M.concrete, true, 0);
+      floors.push({ kind: 'stairs', ring: rect(Lt.sEnd, sE + 3.6, Lt.oS0, Lt.oS1), heightAt: (x, z) => {
+        const sv = sOf(x, z);
+        if (sv >= sE) return E;
+        for (const sg of Lt.segs) if (sv >= sg.s0 && sv <= sg.s1) return sg.y;
+        return L;
+      } });
+      floors.push({ kind: 'plaza', ring: rect(sE - 2.4, sE + 3.6, Lt.oS1, Lt.oE), heightAt: () => E });
+      floors.push({ kind: 'plaza', ring: rect(sE - 2.4, sE + 3.6, 0, Lt.oS0), heightAt: () => E });
+      pavedRing(rect(sE, sE + 3.6, 0.65, Lt.oS0 - 0.35)); pavedRing(rect(sE - 0.1, sE + 3.6, Lt.oS1 + 0.6, Lt.oE));
+      // -- straight ramp: lawn (far end) up to the plaza edge, solid deck with a rail each side
+      {
+        const oc = (Lt.oR0 + Lt.oR1) / 2, [rx0, rz0] = P2(Lt.sR, oc), [rx1, rz1] = P2(Lt.sRt, oc);
+        slab(rx0, rz0, L, rx1, rz1, E, Lt.oR1 - Lt.oR0, lowB);
+        floors.push({ kind: 'ramp', ring: rect(Lt.sR, Lt.sRt + 0.5, Lt.oR0, Lt.oR1), heightAt: (x, z) => Lt.yR(sOf(x, z)) });
+        for (const oo of [Lt.oR0 - 0.08, Lt.oR1 + 0.08]) {
+          const n = Math.ceil((Lt.sRt - Lt.sR) / 2.4), pts3 = [];
+          for (let i = 0; i <= n; i++) { const sv = Lt.sR + ((Lt.sRt - Lt.sR) * i) / n, [x, z] = P2(sv, oo); pts3.push([x, Lt.yR(sv), z]); }
+          rail(pts3, 1.0);
+          for (let i = 0; i < n; i++) { const s0 = Lt.sR + ((Lt.sRt - Lt.sR) * i) / n, s1 = Lt.sR + ((Lt.sRt - Lt.sR) * (i + 1)) / n; colliders.addPolygon(rect(s0, s1, oo - 0.1, oo + 0.1), lowB, Lt.yR(s1) + 1.1); }
+        }
+      }
+      blocked.push(rect(Lt.sR - 1, sE + 1, -0.5, Lt.oE + 0.5));
+      for (const g of stone) limeUV(g, f.zd, f.n);
+      add(stone, M.limestone, true, 0);
+      add(cope.concat(conc), M.concrete, true, 0);
+      add(rl, M.metal, true, 0);
+      if (decks.length) { const m = new T.Mesh(mergeGeometries(decks.map(strip)), M.concreteDS); m.castShadow = true; m.receiveShadow = true; root.add(m); }
+      S.nwBuilt = { N: Lt.N, riser: Lt.riser, flights: Lt.k, segs: Lt.segs.length, sEnd: Lt.sEnd };
+    }
 
     // 2013 expansion also added glass on the west (far) side
     {
@@ -565,8 +746,11 @@ export function build(ctx) {
   }
 
   // ---------------------------------------------------------------- paving + sign
-  const planterSpots = [], beds = [], boulders = [];
+  const planterSpots = [], beds = [], boulders = [], brickPavers = [], yellow = [];
+  let kerbGeo = null, sculpt = null;
   const paverM = (() => { const t = paverTex(); return std({ map: t, roughness: 1, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }); })();
+  const brickM = std({ map: brickPaverTex(), roughness: 1, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 });
+  const kerbM = std({ color: 0xc9c6bd, roughness: 1, side: T.DoubleSide });
   const bedM = std({ color: 0x9a4a2e, roughness: 1, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
   const pavers = [];
   function pavedRing(ring) {
@@ -623,35 +807,44 @@ export function build(ctx) {
       return false;
     };
 
-    // walk footways that cross the quad
+    // ---- quad data: footways, stairs, existing street furniture (all from data / registered floors)
     const paths = data.roads.filter((r) => ['footway', 'path', 'pedestrian'].includes(r.kind) && r.pts.length > 1 && !r.bridge && r.pts.some(([x, z]) => inBox(x, z)));
-    const lamps = [], benches = [];
-    const sep = (list, x, z, d) => list.every(([a, b]) => Math.hypot(a - x, b - z) > d);
-    let side = 1;
-    for (const r of paths) {
-      let acc = 15, accB = 22;
-      for (let i = 0; i < r.pts.length - 1; i++) {
-        const [ax, az] = r.pts[i], [bx, bz] = r.pts[i + 1];
-        const len = Math.hypot(bx - ax, bz - az); if (len < 0.1) continue;
-        const dx = (bx - ax) / len, dz = (bz - az) / len;
-        for (let s = 0; s < len; s += 1) {
-          acc += 1; accB += 1;
-          const px = ax + dx * s, pz = az + dz * s;
-          if (!inBox(px, pz)) continue;
-          if (acc > 30) {
-            const x = px - dz * 2.7 * side, z = pz + dx * 2.7 * side;
-            if (clear(x, z) && !ribbonHit(x, z) && sep(lamps, x, z, 18)) { lamps.push([x, z]); acc = 0; side = -side; }
-          }
-          if (accB > 52) {
-            const x = px + dz * 2.4 * side, z = pz - dx * 2.4 * side;
-            if (clear(x, z, 1.2) && sep(benches, x, z, 25) && sep(lamps, x, z, 5)) {
-              benches.push([x, z, Math.atan2(dz * side, -dx * side)]); accB = 0;
-            }
-          }
-        }
+    const stepRoads = data.roads.filter((r) => r.kind === 'steps' && r.pts.length > 1 && r.pts.some(([x, z]) => inBox(x, z)));
+    const segD = (x, z, ax, az, bx, bz) => { const dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz || 1, t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / l2)); return Math.hypot(ax + dx * t - x, az + dz * t - z); };
+    const pathHW = (r) => Math.max(r.width || 2.5, 2.8) / 2; // ground.js draws footways at max(width, 2.8)
+    // nearest footway centreline: {d, px, pz}
+    const nearPath = (x, z, list = paths) => {
+      let best = { d: 1e9, px: x, pz: z, hw: 1.4 };
+      for (const r of list) for (let i = 0; i < r.pts.length - 1; i++) {
+        const [ax, az] = r.pts[i], [bx, bz] = r.pts[i + 1], dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz || 1;
+        const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / l2)), px = ax + dx * t, pz = az + dz * t, d = Math.hypot(x - px, z - pz);
+        if (d < best.d) best = { d, px, pz, hw: pathHW(r) };
       }
+      return best;
+    };
+    const stairRings = (floors || []).filter((f) => ['stairs', 'steps', 'ramp', 'landing', 'court'].includes(f.kind) && f.ring && f.ring.some(([x, z]) => inBox(x, z)));
+    const onStairs = (x, z, m = 0.9) => {
+      for (const r of stairRings) {
+        if (pip(x, z, r) || pip(x + m, z, r) || pip(x - m, z, r) || pip(x, z + m, r) || pip(x, z - m, r)) return true;
+      }
+      for (const rd of stepRoads) for (let i = 0; i < rd.pts.length - 1; i++) if (segD(x, z, ...rd.pts[i], ...rd.pts[i + 1]) < (rd.width || 2) / 2 + m) return true;
+      return false;
+    };
+    const cityAll = ctx.streetlights?.lights || ctx.streetlights || [];
+    const lamps = [], benches = [];
+    // lamps: the OSM lamp points in the quad (props.js skips them here); drop those that a City light already covers
+    for (const [x, z] of data.points.lamp || []) {
+      if (!inBox(x, z) || inBuilding(x, z) || onStairs(x, z, 0.5) || ribbonHit(x, z, -0.2)) continue;
+      if (cityAll.some((c) => Math.hypot(c[0] - x, c[1] - z) < 6)) continue;
+      lamps.push([x, z]);
     }
-    // extra lamps flanking the glass front and the sign
+    // benches: the OSM bench points in the quad (props.js skips them here), seat turned toward the nearest footway
+    for (const [x, z] of data.points.bench || []) {
+      if (!inBox(x, z) || !clear(x, z, 0.8) || onStairs(x, z, 0.6) || ribbonHit(x, z, -0.25)) continue;
+      const n = nearPath(x, z);
+      benches.push([x, z, Math.atan2(n.px - x, n.pz - z)]);
+    }
+    // extra lamps / benches flanking the glass front
     if (libInfo) {
       const { P, W, D } = libInfo;
       for (const s of [-W / 2 - 3, W / 2 + 3]) { const q = P(s, D + 8); if (!ribbonHit(q[0], q[1])) lamps.push(q); }
@@ -716,6 +909,140 @@ export function build(ctx) {
     for (const [x, z, sc] of boulders) colliders.addCircle(x, z, sc * 1.1);
     if (beds.length) { const m = new T.Mesh(mergeGeometries(beds.map(strip)), bedM); m.receiveShadow = true; root.add(m); }
 
+    // ---- paved centre: the busiest footway junction on the quad lawn gets a draped paver patch (photo: Carleton_Quad_2020)
+    const lawn = (data.areas.filter((a) => a.kind === 'grass' && a.outer.some(([x, z]) => inBox(x, z)))
+      .sort((p, q) => q.outer.length - p.outer.length)[0] || {}).outer || null;
+    let hub = null;
+    {
+      const nodes = [];
+      for (const r of paths) for (const [x, z] of r.pts) if (inBox(x, z) && (!lawn || pip(x, z, lawn))) nodes.push([x, z, r]);
+      let bestScore = -1;
+      for (const [x, z] of nodes) {
+        const ways = new Set(nodes.filter(([a, b]) => Math.hypot(a - x, b - z) < 6).map((n) => n[2])).size;
+        const open = clear(x, z, 4) && !onStairs(x, z, 3) ? 1 : 0;
+        const sc = open * (ways * 100 - Math.hypot(x - quadC[0], z - quadC[1]));
+        if (sc > bestScore) { bestScore = sc; hub = [x, z]; }
+      }
+    }
+    const drapedPatch = (cx, cz, rad, lift) => {
+      const step = 1.25, pos = [], uv = [], nor = [];
+      const vtx = (x, z) => { pos.push(x, hh(x, z) + lift, z); uv.push(x / 2.4, z / 2.4); nor.push(0, 1, 0); };
+      const inside = (x, z) => { const q = Math.hypot(x - cx, z - cz) / rad; return q < 1 && !inBuilding(x, z) && !onStairs(x, z, 0.3); };
+      for (let x = cx - rad; x < cx + rad; x += step) for (let z = cz - rad; z < cz + rad; z += step) {
+        if (!(inside(x + step / 2, z + step / 2))) continue;
+        vtx(x, z); vtx(x, z + step); vtx(x + step, z); vtx(x + step, z); vtx(x, z + step); vtx(x + step, z + step);
+      }
+      if (!pos.length) return null;
+      const g = new T.BufferGeometry();
+      g.setAttribute('position', new T.Float32BufferAttribute(pos, 3));
+      g.setAttribute('normal', new T.Float32BufferAttribute(nor, 3));
+      g.setAttribute('uv', new T.Float32BufferAttribute(uv, 2));
+      return g;
+    };
+    if (hub) { const g = drapedPatch(hub[0], hub[1], 6.5, 0.07); if (g) brickPavers.push(g); }
+    // yellow bench on the paved centre (photo), facing the junction centre from the lawn side
+    if (hub) {
+      const bx = hub[0] + 3.2, bz = hub[1] - 2.2;
+      if (clear(bx, bz, 1) && !ribbonHit(bx, bz, -0.1)) yellow.push([bx, bz, Math.atan2(hub[0] - bx, hub[1] - bz)]);
+    }
+
+    // ---- concrete path edges: a low kerb strip along both sides of every quad footway (skipped at crossings, stairs, buildings)
+    {
+      const pos = [], nor = [], uvA = [];
+      const KW = 0.16, KH = 0.1, KD = 0.04, STEP = 1.6;
+      const quad4 = (a, b, c, d, n) => { for (const p of [a, b, c, a, c, d]) { pos.push(...p); nor.push(...n); uvA.push(p[0] / 4, p[2] / 4); } };
+      for (const r of paths) {
+        const hw = pathHW(r), pts = [];
+        // resample the polyline every STEP metres
+        for (let i = 0; i < r.pts.length - 1; i++) {
+          const [ax, az] = r.pts[i], [bx, bz] = r.pts[i + 1], L = Math.hypot(bx - ax, bz - az);
+          for (let k = 0; k < Math.max(1, Math.ceil(L / STEP)); k++) { const t = k / Math.max(1, Math.ceil(L / STEP)); pts.push([ax + (bx - ax) * t, az + (bz - az) * t, (bx - ax) / L, (bz - az) / L]); }
+        }
+        const last = r.pts[r.pts.length - 1], pl = pts[pts.length - 1] || [0, 0, 1, 0];
+        pts.push([last[0], last[1], pl[2], pl[3]]);
+        for (const sg of [-1, 1]) {
+          const prev = [];
+          for (const [x, z, dx, dz] of pts) {
+            const ox = x - dz * (hw + KW / 2) * sg, oz = z + dx * (hw + KW / 2) * sg;
+            const others = paths.filter((q) => q !== r);
+            const crossing = nearPath(ox, oz, others).d < nearPath(ox, oz, others).hw + 0.5;
+            const ok2 = inBox(ox, oz) && !inBuilding(ox, oz) && !onStairs(ox, oz, 1.2) && !crossing && !(hub && Math.hypot(ox - hub[0], oz - hub[1]) < 6.7);
+            prev.push(ok2 ? [ox, oz, dx, dz] : null);
+          }
+          for (let i = 0; i < prev.length - 1; i++) {
+            const A = prev[i], B = prev[i + 1];
+            if (!A || !B || Math.hypot(A[0] - B[0], A[1] - B[1]) > STEP * 2) continue;
+            const hwK = KW / 2;
+            const e = (P, o) => [P[0] - P[3] * o * sg, P[1] + P[2] * o * sg]; // lateral offset around the kerb centre
+            const mk = (P, o, up) => { const [x, z] = e(P, o); return [x, hh(P[0], P[1]) + up, z]; };
+            const yT = (P) => hh(P[0], P[1]) + KH, yB = (P) => hh(P[0], P[1]) - KD;
+            const tl = (P, o, y) => { const [x, z] = e(P, o); return [x, y, z]; };
+            // top
+            quad4(tl(A, -hwK, yT(A)), tl(B, -hwK, yT(B)), tl(B, hwK, yT(B)), tl(A, hwK, yT(A)), [0, 1, 0]);
+            // inner (path-side) and outer sides
+            quad4(tl(A, -hwK, yB(A)), tl(B, -hwK, yB(B)), tl(B, -hwK, yT(B)), tl(A, -hwK, yT(A)), [-(-A[3]) * sg * -1, 0, 0]);
+            quad4(tl(B, hwK, yB(B)), tl(A, hwK, yB(A)), tl(A, hwK, yT(A)), tl(B, hwK, yT(B)), [0, 0, 0]);
+          }
+        }
+      }
+      if (pos.length) {
+        const g = new T.BufferGeometry();
+        g.setAttribute('position', new T.Float32BufferAttribute(pos, 3));
+        g.setAttribute('uv', new T.Float32BufferAttribute(uvA, 2));
+        g.computeVertexNormals();
+        kerbGeo = g;
+      }
+    }
+
+    // ---- rust-brown abstract sculpture (photo: Carleton_Quad_2020): on the open lawn, best clearance from paths, buildings,
+    // lidar crowns, OSM trees and furniture, preferring the neighbourhood of the paved centre
+    if (lawn && hub) {
+      const crowns = (ctx.canopy && ctx.canopy.trees) || [];
+      const furn = [...benches, ...lamps, ...(data.points.picnic || []), ...(data.points.bin || [])];
+      let best = null;
+      const bb = lawn.reduce((m, [x, z]) => [Math.min(m[0], x), Math.max(m[1], x), Math.min(m[2], z), Math.max(m[3], z)], [1e9, -1e9, 1e9, -1e9]);
+      for (let x = bb[0]; x <= bb[1]; x += 1.5) for (let z = bb[2]; z <= bb[3]; z += 1.5) {
+        if (!pip(x, z, lawn) || !clear(x, z, 3) || onStairs(x, z, 3)) continue;
+        let c = Math.min(8, nearPath(x, z).d - 1.4);
+        for (const [tx, tz, , r] of crowns) { if (Math.abs(tx - x) < 12 && Math.abs(tz - z) < 12) c = Math.min(c, Math.hypot(tx - x, tz - z) - (r || 3)); }
+        for (const [tx, tz] of data.trees || []) if (Math.abs(tx - x) < 8 && Math.abs(tz - z) < 8) c = Math.min(c, Math.hypot(tx - x, tz - z) - 1.5);
+        for (const [fx, fz] of furn) if (Math.abs(fx - x) < 8 && Math.abs(fz - z) < 8) c = Math.min(c, Math.hypot(fx - x, fz - z) - 0.5);
+        if (c < 2.5) continue;
+        const sc = c - 0.12 * Math.hypot(x - hub[0], z - hub[1]);
+        if (!best || sc > best.sc) best = { x, z, sc, c };
+      }
+      if (best) sculpt = [best.x, best.z, Math.atan2(hub[0] - best.x, hub[1] - best.z)];
+    }
+    if (kerbGeo) { const m = new T.Mesh(kerbGeo, kerbM); m.receiveShadow = true; m.castShadow = false; root.add(m); }
+    if (brickPavers.length) { const m = new T.Mesh(mergeGeometries(brickPavers.map(strip)), brickM); m.receiveShadow = true; root.add(m); }
+    // yellow bench + sculpture (vertex-coloured, instanced / merged)
+    const yellowBenchGeo = mergeGeometries([
+      part(new T.BoxGeometry(1.9, 0.07, 0.55).translate(0, 0.47, 0), '#e2b81c'),
+      part(new T.BoxGeometry(1.9, 0.45, 0.06).translate(0, 0.78, -0.25).rotateX(-0.12), '#e2b81c'),
+      part(new T.BoxGeometry(0.08, 0.47, 0.5).translate(-0.85, 0.235, 0), '#2d3033'),
+      part(new T.BoxGeometry(0.08, 0.47, 0.5).translate(0.85, 0.235, 0), '#2d3033'),
+    ]);
+    if (yellow.length) inst(yellowBenchGeo, vm, yellow, (d, [x, z, a]) => { d.position.set(x, hh(x, z), z); d.rotation.set(0, a, 0); d.scale.set(1, 1, 1); });
+    if (sculpt) {
+      const [sx, sz, sa] = sculpt, sy = hh(sx, sz);
+      const rust = ['#6e3a22', '#7b4128', '#5c301c'];
+      const gs = [
+        part(new T.BoxGeometry(0.8, 0.12, 0.7).translate(0, 0.06, 0), '#5a2f1c'),                     // plinth plate
+        part(new T.BoxGeometry(0.55, 2.7, 0.42).translate(0, 1.47, 0), rust[0]),                      // main slab
+        part(new T.BoxGeometry(0.62, 0.55, 0.5).translate(0.04, 3.0, 0.02), rust[1]),                 // head block
+        part(new T.BoxGeometry(0.28, 0.5, 0.36).translate(0.34, 3.28, 0), rust[2]),                   // crest
+        part(new T.BoxGeometry(0.2, 1.1, 0.3).translate(-0.4, 1.9, 0.06), rust[2]),                   // side fin
+        part(new T.BoxGeometry(0.3, 0.14, 0.44).translate(-0.02, 2.52, 0.02), '#3a1d10'),             // shadow gap
+      ];
+      const geo = mergeGeometries(gs);
+      geo.rotateY(sa);
+      geo.translate(sx, sy - 0.05, sz);
+      const m = new T.Mesh(geo, vm); m.castShadow = true; m.receiveShadow = true; root.add(m);
+      colliders.addCircle(sx, sz, 0.55);
+      S.sculpture = { x: sx, z: sz };
+    }
+    S.hub = hub;
+
     // paving
     if (pavers.length) {
       const m = new T.Mesh(mergeGeometries(pavers.map(strip)), paverM);
@@ -726,4 +1053,5 @@ export function build(ctx) {
   if (dunton) buildDunton(dunton);
   if (lib) libInfo = buildLibrary(lib);
   buildQuad();
+  ctx.coreState = S; // debug / tests: S.hub, S.sculpture, S.lib
 }

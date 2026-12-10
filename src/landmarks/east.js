@@ -135,8 +135,10 @@ function buildBuilding(b, spec, gbucket, env) {
   const PS = spec.passage;
   let pf = null;
   if (PS) {
+    // buildings.js adds a solid footprint collider for every building, claimed or not: drop it, the passage code below adds the real ones
+    const ps = colliders.polys; for (let i = ps.length - 1; i >= 0; i--) if (ps[i].ring === b.outer) ps.splice(i, 1);
     const [ax, az] = PS.a, [bx, bz] = PS.b, L = Math.hypot(bx - ax, bz - az), ux = (bx - ax) / L, uz = (bz - az) / L;
-    pf = { ax, az, L, ux, uz, nx: -uz, nz: ux, half: PS.half, yP: PS.yP ?? base, soffit: (PS.yP ?? base) - base + PS.clear };
+    pf = { hall: PS.hall, ax, az, L, ux, uz, nx: -uz, nz: ux, half: PS.half, yP: PS.yP ?? base, soffit: (PS.yP ?? base) - base + PS.clear };
     ctx2.pass = pf;
   }
   const uv = (pt) => [(pt[0] - pf.ax) * pf.ux + (pt[1] - pf.az) * pf.uz, (pt[0] - pf.ax) * pf.nx + (pt[1] - pf.az) * pf.nz];
@@ -183,7 +185,7 @@ function buildBuilding(b, spec, gbucket, env) {
       if (topN) addTo(bucket, 'f:' + topKey, wallQuad(se.p, se.q, (levels - 1) * fh, H, Math.max(1, Math.round(len / F[topKey].bay)), 0, 1, flip));
     }
   }
-  if (pf) buildPassage(pf, ring, bucket, base, terrain, colliders, H);
+  if (pf) buildPassage(pf, ring, bucket, base, terrain, colliders, H, floors);
   // roof
   const shape = new THREE.Shape(ring.map(([x, z]) => new THREE.Vector2(x, -z)));
   const rg = new THREE.ShapeGeometry(shape); rg.rotateX(-Math.PI / 2); rg.translate(0, H + 0.02, 0);
@@ -253,10 +255,26 @@ function buildBuilding(b, spec, gbucket, env) {
   return ctx2;
 }
 
-// passage through a building: walls, soffit with lights, road + sidewalks, colliders (absolute y)
-function buildPassage(pf, ring, bucket, base, terrain, colliders, H) {
-  const { ax, az, ux, uz, nx, nz, half, yP, soffit, L } = pf;
+// passage through a building: walls, soffit with lights, road + sidewalks, colliders (absolute y) + the P16 garage hall
+const clipBy = (poly, f) => { // keep the part of poly where f(p) >= 0 (f linear)
+  const res = [];
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i], b = poly[(i + 1) % poly.length], fa = f(a), fb = f(b);
+    if (fa >= 0) res.push(a);
+    if ((fa >= 0) !== (fb >= 0)) { const t = fa / (fa - fb); res.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]); }
+  }
+  return res;
+};
+function stripeTex() {
+  const c = document.createElement('canvas'); c.width = 1024; c.height = 24; const g = c.getContext('2d');
+  g.fillStyle = '#e2b814'; g.fillRect(0, 0, 1024, 24); g.fillStyle = '#1b1b1b';
+  for (let x = -24; x < 1024; x += 64) { g.beginPath(); g.moveTo(x, 24); g.lineTo(x + 24, 24); g.lineTo(x + 48, 0); g.lineTo(x + 24, 0); g.fill(); }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+function buildPassage(pf, ring, bucket, base, terrain, colliders, H, floors) {
+  const { ax, az, ux, uz, nx, nz, half, yP, soffit, L, hall } = pf;
   const P = (u, v) => [ax + ux * u + nx * v, az + uz * u + nz * v];
+  const uOf = (p) => (p[0] - ax) * ux + (p[1] - az) * uz, vOf = (p) => (p[0] - ax) * nx + (p[1] - az) * nz;
   // interior extent along u: where the corridor centreline / sides are inside the footprint
   let u0 = null, u1 = null;
   for (let u = -3; u <= L + 3; u += 0.25) if (pointIn(ring, ...P(u, 0))) { if (u0 === null) u0 = u; u1 = u; }
@@ -266,29 +284,90 @@ function buildPassage(pf, ring, bucket, base, terrain, colliders, H) {
   const bx = (w, h, d, u, v, y) => { const [x, z] = P(u, v); return box(w, h, d, x, y, z, rot); };
   const quad = (pts, y, up) => { const g = new THREE.BufferGeometry(); const pos = []; pts.forEach(([x, z]) => pos.push(x, y, z));
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(up ? [0, 2, 1, 0, 3, 2] : [0, 1, 2, 0, 2, 3]); g.computeVertexNormals(); return g; };
+  const rect = (a0, a1, b0, b1, y, key, up = true) => addTo(bucket, key, quad([P(a0, b0), P(a1, b0), P(a1, b1), P(a0, b1)], y, up));
   const strip = (v0, v1, y, key, up) => addTo(bucket, key, quad([P(u0, v0), P(u1, v0), P(u1, v1), P(u0, v1)], y, up));
   // road + sidewalks + kerbs
   strip(-4.2, 4.2, rel + 0.14, 'asphalt', true);
   strip(-half, -4.2, rel + 0.2, 'walk', true); strip(4.2, half, rel + 0.2, 'walk', true);
   const kerb = (v) => addTo(bucket, 'walk', bx(u1 - u0, 0.14, 0.15, (u0 + u1) / 2, v, rel + 0.1));
   kerb(-4.3); kerb(4.3);
-  // side walls (dark concrete) and soffit
-  for (const sgn of [-1, 1]) { const g = wallQuad(P(u0, sgn * half), P(u1, sgn * half), rel, soffit, 1, 0, 1, sgn > 0); addTo(bucket, 'passWall', g); }
+  // side walls (dark concrete) and soffit; the +v wall is open where the garage hall begins
+  for (const sgn of [-1, 1]) {
+    if (sgn > 0 && hall) {
+      for (const [a, b, y0, y1] of [[u0, hall.o0, rel, soffit], [hall.o1, u1, rel, soffit], [hall.o0, hall.o1, rel + hall.oh, soffit]])
+        addTo(bucket, 'passWall', wallQuad(P(a, half), P(b, half), y0, y1, 1, 0, 1, true));
+    } else addTo(bucket, 'passWall', wallQuad(P(u0, sgn * half), P(u1, sgn * half), rel, soffit, 1, 0, 1, sgn > 0));
+  }
   addTo(bucket, 'soffit', quad([P(u0, -half), P(u1, -half), P(u1, half), P(u0, half)], soffit - 0.02, false));
   // light strips on the soffit + column-like piers along the walls
   for (let u = u0 + 2; u < u1 - 1; u += 4) for (const v of [-2.6, 2.6]) addTo(bucket, 'lamp', bx(2.0, 0.08, 0.5, u, v, soffit - 0.12));
-  for (let u = u0 + 3; u < u1 - 1; u += 8) for (const sgn of [-1, 1]) addTo(bucket, 'passWall', bx(0.7, soffit - rel, 0.5, u, sgn * (half - 0.25), rel));
+  for (let u = u0 + 3; u < u1 - 1; u += 8) for (const sgn of [-1, 1]) {
+    if (sgn > 0 && hall && u > hall.o0 - 1 && u < hall.o1 + 1) continue;
+    addTo(bucket, 'passWall', bx(0.7, soffit - rel, 0.5, u, sgn * (half - 0.25), rel));
+  }
   // colliders: two solid side blocks (outside the corridor, floor to soffit) + the mass above the opening
-  const clipHalf = (sgn) => { // ring clipped to v*sgn >= half
-    let out = ring.slice();
-    const inside = (p) => sgn * ((p[0] - ax) * nx + (p[1] - az) * nz) >= half;
-    const res = []; for (let i = 0; i < out.length; i++) { const a = out[i], b = out[(i + 1) % out.length], ia = inside(a), ib = inside(b);
-      if (ia) res.push(a);
-      if (ia !== ib) { const va = sgn * ((a[0] - ax) * nx + (a[1] - az) * nz), vb = sgn * ((b[0] - ax) * nx + (b[1] - az) * nz), t = (half - va) / (vb - va); res.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]); } }
-    return res; };
-  for (const sgn of [-1, 1]) { const r = clipHalf(sgn); if (r.length > 2) colliders.addPolygon(r, base - 1.2, yP + (soffit - rel) + 0.5); }
+  const clipHalf = (sgn) => clipBy(ring, (p) => sgn * vOf(p) - half);
+  const yTop = yP + (soffit - rel) + 0.5;
+  const addRing = (r, lo, hi) => { if (r.length > 2) colliders.addPolygon(r, lo, hi); };
+  addRing(clipHalf(-1), base - 1.2, yTop);
+  if (!hall) addRing(clipHalf(1), base - 1.2, yTop);
+  else {
+    const sideB = clipHalf(1);
+    addRing(clipBy(clipBy(sideB, (p) => hall.u0 - uOf(p)), () => 1), base - 1.2, yTop);
+    addRing(clipBy(sideB, (p) => uOf(p) - hall.u1), base - 1.2, yTop);
+    addRing(clipBy(clipBy(clipBy(sideB, (p) => vOf(p) - hall.v1), (p) => uOf(p) - hall.u0), (p) => hall.u1 - uOf(p)), base - 1.2, yTop);
+    for (const [a, b] of [[hall.u0, hall.o0], [hall.o1, hall.u1]]) addRing([P(a, half - 0.15), P(b, half - 0.15), P(b, half + 0.5), P(a, half + 0.5)], base - 1.2, yTop);
+  }
   colliders.addPolygon(ring, yP + (soffit - rel) - 0.1, base + H + 1);
   ring.passageDone = true;
+  if (hall) buildHall(pf, { P, bx, quad, rect, rel, yP, colliders, floors, bucket });
+}
+
+// P16: low garage hall off the passage: columns, pale soffit, ceiling lights, height bar, sign, painted bays, parked cars
+function buildHall(pf, k) {
+  const { P, bx, quad, rect, rel, yP, colliders, floors, bucket } = k, hall = pf.hall, half = pf.half;
+  const { u0, u1, v1, o0, o1, h, bay0, bayW, bayV } = hall, v0 = half, fy = rel + 0.2, aloAbs = yP - 0.4, ahiAbs = yP + 1.7;
+  rect(u0, u1, v0, v1, fy, 'hallFloor');
+  rect(u0, u1, v0, v1, rel + h, 'soffit', false);
+  for (const [a, b] of [[P(u0, v0), P(u0, v1)], [P(u0, v1), P(u1, v1)], [P(u1, v1), P(u1, v0)]]) addTo(bucket, 'hallWall', wallQuad(a, b, rel, rel + h, 1, 0, 1, false));
+  // columns on the bay line + a beam; piers at the opening
+  const nb = Math.floor((u1 - bay0) / bayW);
+  const colU = []; for (let i = 0; i <= nb; i += 3) colU.push(bay0 + i * bayW);
+  for (const u of colU) { addTo(bucket, 'col', bx(0.55, h, 0.55, u, bayV - 0.35, rel)); const [x, z] = P(u, bayV - 0.35); colliders.addCircle(x, z, 0.42); }
+  addTo(bucket, 'col', bx(u1 - u0, 0.4, 0.5, (u0 + u1) / 2, bayV - 0.35, rel + h - 0.4));
+  for (const u of [o0, o1]) { addTo(bucket, 'col', bx(0.7, hall.oh, 0.7, u, v0 + 0.35, rel)); }
+  // ceiling lights (emissive strips)
+  for (let u = u0 + 2.5; u < u1 - 1; u += 4.5) for (const v of [v0 + 3.2, bayV + 2.6]) addTo(bucket, 'lamp', bx(2.2, 0.08, 0.4, u, v, rel + h - 0.12));
+  // painted bays
+  for (let i = 0; i <= nb; i++) rect(bay0 + i * bayW - 0.06, bay0 + i * bayW + 0.06, bayV, v1 - 0.1, fy + 0.012, 'bay');
+  rect(bay0 - 0.06, bay0 + nb * bayW + 0.06, bayV - 0.06, bayV + 0.06, fy + 0.012, 'bay');
+  for (const u of [(o0 + o1) / 2 - 2, (o0 + o1) / 2 + 2]) rect(u - 0.1, u + 0.1, v0 + 1.2, v0 + 4.2, fy + 0.012, 'bayY'); // aisle arrows' stems
+  // parked cars (nose to the back wall), colliders as boxes
+  const cars = [[0, 'carA'], [1, 'carB'], [3, 'carC'], [4, 'carA'], [6, 'carD'], [8, 'carB']];
+  for (const [i, key] of cars) {
+    if (i >= nb) continue;
+    const u = bay0 + (i + 0.5) * bayW, v = bayV + 2.75 + (i % 2 ? 0.1 : -0.05);
+    addTo(bucket, 'carDark', bx(1.7, 0.3, 4.0, u, v, fy + 0.02));
+    addTo(bucket, key, bx(1.8, 0.62, 4.3, u, v, fy + 0.28));
+    addTo(bucket, 'carGlass', bx(1.62, 0.56, 2.2, u, v - 0.2, fy + 0.9));
+    addTo(bucket, key, bx(1.66, 0.06, 2.0, u, v - 0.2, fy + 1.46));
+    colliders.addPolygon([P(u - 0.95, v - 2.2), P(u + 0.95, v - 2.2), P(u + 0.95, v + 2.2), P(u - 0.95, v + 2.2)], aloAbs, ahiAbs);
+  }
+  // height bar across the entry + its warning plate
+  const [bar0] = [(o0 + o1) / 2];
+  addTo(bucket, 'barPost', bx(0.22, 2.5, 0.22, o0 + 0.3, v0 + 1.0, rel)); addTo(bucket, 'barPost', bx(0.22, 2.5, 0.22, o1 - 0.3, v0 + 1.0, rel));
+  addTo(bucket, 'barStripe', bx(o1 - o0 - 0.6, 0.2, 0.12, bar0, v0 + 1.0, rel + 2.15));
+  for (const u of [o0 + 0.3, o1 - 0.3]) { const [x, z] = P(u, v0 + 1.0); colliders.addCircle(x, z, 0.16); }
+  // signs (plain sans): P16 over the opening facing the road, a plate on the bar, an interior bay sign
+  const nf = [-pf.nx, -pf.nz];
+  const sp = P(bar0, half - 0.06);
+  SIGNS.push({ x: sp[0], z: sp[1], y: yP, lift: rel + 3.55 - rel, w: 5.4, h: 0.95, ang: Math.atan2(nf[0], nf[1]), text: 'P16 Parking', bg: '#0c4a8a', fg: '#ffffff', size: 78, mount: true });
+  const bp = P(o0 + 2.2, v0 + 0.95);
+  SIGNS.push({ x: bp[0], z: bp[1], y: yP, lift: 1.55, w: 1.5, h: 0.4, ang: Math.atan2(nf[0], nf[1]), text: 'MAX HEIGHT 2.1 m', bg: '#e2b814', fg: '#161616', size: 44, mount: true });
+  const ip = P(u0 + 0.06, 12.5);
+  SIGNS.push({ x: ip[0], z: ip[1], y: yP, lift: 2.2, w: 2.6, h: 0.7, ang: Math.atan2(pf.ux, pf.uz), text: 'P16', bg: '#0c4a8a', fg: '#ffffff', size: 96, mount: true });
+  // walkable hall floor
+  floors.push({ ring: [P(u0, v0 - 0.3), P(u1, v0 - 0.3), P(u1, v1), P(u0, v1)], heightAt: () => yP + 0.2, kind: 'plaza' });
 }
 
 // outward-facing helper for canopies etc.: point at fraction t along edge, pushed outward by d
@@ -312,6 +391,8 @@ function canopy(e, ctx2, bucket, t, w, depth, y, yb = 0, postDrop = 0) {
 }
 
 const SIGNS = [];
+// P16 parkade hall beside the University Dr passage (u along passage from (-34,425), v across, +v = SE side)
+const HALL = { u0: 14, u1: 40, v1: 19.5, o0: 20, o1: 30, oh: 2.9, h: 3.3, bay0: 15.6, bayW: 2.7, bayV: 14.3 };
 // ---------- building specs ----------
 const SPECS = {
   nicol: { // Hariri Pontarini 2021: glass between vertical bronze-toned fins; skylit central atrium (photo: nicol-building-800x600-1)
@@ -328,7 +409,7 @@ const SPECS = {
     // blue-green curtain wall on the river-facing (SW) faces, dark grey brick wings, louvred top storey under a cantilevered slab
     levels: 7, // 6 occupied + penthouse; LiDAR 33.5 m
     facade: (e) => [2, 4, 29].includes(e.i) ? { up: 'rcGlass', gf: 'shop', top: 'darkLouver' } : { up: 'rcBrick', gf: 'rcBrick', top: 'darkLouver' },
-    passage: { a: [-34, 425], b: [2, 399], half: 6.5, clear: 4.2, get yP() { return PASS.yP; } }, // OSM building_passage (University Dr to P16 parkade) + 2 footways
+    passage: { a: [-34, 425], b: [2, 399], half: 6.5, clear: 4.2, get yP() { return PASS.yP; }, hall: HALL }, // OSM building_passage (University Dr to P16 parkade) + 2 footways
     entrances: [[2, 0.14]], // under the cantilever where glass meets the brick wing
     mech: [[0, 0, 9, 3.2, 6], [-12, 6, 6, 2.6, 5]],
     extras: (c, bk) => { // projecting roof slab
@@ -380,6 +461,8 @@ const SPECS = {
 
 // ---------- prepare: level the floor of the Richcraft passage ----------
 const PASS = { yP: undefined };
+// stair from the Herzberg high ground (~12 m) down to the Steacie/Richcraft plateau (~8 m): centreline S0 (top) -> S1 (bottom)
+const STAIR = { a: [-81.2, 404.5], b: [-73.2, 400.6], w: 3.6, yTop: 0, yBot: 0 };
 export function prepare(ctx) {
   const { terrain } = ctx;
   const a = [-34, 425], b = [2, 399], half = 6.5, L = Math.hypot(b[0] - a[0], b[1] - a[1]);
@@ -388,6 +471,160 @@ export function prepare(ctx) {
   let sum = 0; for (let k = 0; k <= 8; k++) { const [x, z] = P(L * k / 8, 0); sum += terrain.heightAt(x, z); }
   PASS.yP = sum / 9;
   terrain.flatten([P(-1, -half - 1), P(L + 1, -half - 1), P(L + 1, half + 1), P(-1, half + 1)], PASS.yP);
+  STAIR.yTop = terrain.heightAt(...STAIR.a); STAIR.yBot = terrain.heightAt(...STAIR.b);
+  terrain.lowerBelow(STAIR.a[0], STAIR.a[1], STAIR.b[0], STAIR.b[1], STAIR.w + 0.8, STAIR.yTop - 0.5, STAIR.yBot - 0.5, 2.0, 'sides');
+  const hl = HALL; terrain.flatten([P(hl.u0 - 1, half - 1), P(hl.u1 + 1, half - 1), P(hl.u1 + 1, hl.v1 + 1), P(hl.u0 - 1, hl.v1 + 1)], PASS.yP); // garage floor
+}
+
+// ---------- site dressing: Herzberg-Steacie-Richcraft walk, flagstone court, planters, bollards, signs; river bank ----------
+const rng = (seed) => () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+const densify = (pts, step) => { const out = [pts[0]]; for (let i = 1; i < pts.length; i++) { const [ax, az] = pts[i - 1], [bx, bz] = pts[i]; const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / step)); for (let k = 1; k <= n; k++) out.push([ax + (bx - ax) * k / n, az + (bz - az) * k / n]); } return out; };
+const offsetLine = (pts, d) => pts.map((p, i) => { const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)]; let tx = b[0] - a[0], tz = b[1] - a[1]; const l = Math.hypot(tx, tz) || 1; return [p[0] - tz / l * d, p[1] + tx / l * d]; });
+function ribbonGeo(H, pts, w, off, uAlong, d0 = 0, vScale = 1) {
+  const c = densify(pts, 1.5), cc = d0 ? offsetLine(c, d0) : c, l = offsetLine(cc, w / 2), r = offsetLine(cc, -w / 2);
+  const pos = [], uv = [], nor = [], idx = []; let s = 0;
+  for (let i = 0; i < cc.length; i++) {
+    if (i) s += Math.hypot(cc[i][0] - cc[i - 1][0], cc[i][1] - cc[i - 1][1]);
+    for (const [q, vv] of [[l[i], 0], [r[i], vScale]]) { pos.push(q[0], H(q[0], q[1]) + off, q[1]); uv.push(s / uAlong, vv); nor.push(0, 1, 0); }
+    if (i) { const a = (i - 1) * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+  }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3)); g.setIndex(idx); return g;
+}
+function patchGeo(H, poly, off, uvScale) {
+  const o = densify([...poly, poly[0]], 2).slice(0, -1);
+  const g = new THREE.ShapeGeometry(new THREE.Shape(o.map(([x, z]) => new THREE.Vector2(x, -z)))); g.rotateX(-Math.PI / 2);
+  const p = g.attributes.position, uv = [], nor = [];
+  for (let i = 0; i < p.count; i++) { const x = p.getX(i), z = p.getZ(i); p.setY(i, H(x, z) + off); uv.push(x / uvScale, z / uvScale); nor.push(0, 1, 0); }
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3)); return g;
+}
+function boxBrick(w, h, d, x, y, z, rot, bw = 1.6, bh = 1.9) { // box with brick-tile uvs scaled to metres
+  const g = box(w, h, d, x, y, z, rot), uv = g.attributes.uv, dims = [[d, h], [d, h], [w, d], [w, d], [w, h], [w, h]];
+  for (let f = 0; f < 6; f++) for (let k = 0; k < 4; k++) { const i = f * 4 + k; uv.setXY(i, uv.getX(i) * dims[f][0] / bw, uv.getY(i) * dims[f][1] / bh); }
+  return g;
+}
+function canvasTex(w, h, draw, rep = true) { const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; if (rep) t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 4; return t; }
+const decal = (map, hex, rough = 0.95) => new THREE.MeshStandardMaterial({ map, color: hex, roughness: rough, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -8, polygonOffsetUnits: -8 });
+function siteMats() {
+  const r = rng(7);
+  const concrete = canvasTex(256, 256, (g, w, h) => { // light broom-finished concrete, a saw-cut joint every tile
+    g.fillStyle = '#d3d1c9'; g.fillRect(0, 0, w, h);
+    for (let i = 0; i < 1800; i++) { g.fillStyle = `rgba(${r() < 0.5 ? '120,115,105' : '240,236,226'},${0.05 + r() * 0.07})`; g.fillRect(r() * w, r() * h, 1 + r() * 2, 1 + r() * 2); }
+    g.fillStyle = 'rgba(90,86,78,0.5)'; g.fillRect(0, 0, 2, h); g.fillRect(0, 0, w, 2); });
+  const flag = canvasTex(512, 512, (g, w, h) => { // irregular flagstone: jittered grid of tan-grey stones, dark joints
+    g.fillStyle = '#8c8678'; g.fillRect(0, 0, w, h);
+    const cols = ['#d4cbb9', '#c8bfae', '#dbd2c0', '#bfb6a4', '#cfc6b3'];
+    for (let gy = 0; gy < 7; gy++) for (let gx = 0; gx < 7; gx++) {
+      const cx = (gx + 0.5) * w / 7 + (r() - 0.5) * 22, cy = (gy + 0.5) * h / 7 + (r() - 0.5) * 22, n = 6 + Math.floor(r() * 3), rad = w / 7 * 0.52;
+      g.fillStyle = cols[Math.floor(r() * cols.length)]; g.beginPath();
+      for (let k = 0; k < n; k++) { const a = k / n * 6.283 + r() * 0.4, rr = rad * (0.78 + r() * 0.3); const px = cx + Math.cos(a) * rr, py = cy + Math.sin(a) * rr; k ? g.lineTo(px, py) : g.moveTo(px, py); }
+      g.closePath(); g.fill();
+    } });
+  const band = canvasTex(64, 64, (g, w, h) => { g.fillStyle = '#93483c'; g.fillRect(0, 0, w, h); for (let i = 0; i < 500; i++) { g.fillStyle = `rgba(${r() < 0.5 ? '60,20,15' : '200,120,100'},0.1)`; g.fillRect(r() * w, r() * h, 2, 1); } g.fillStyle = 'rgba(60,30,25,0.45)'; g.fillRect(0, 0, 1, h); });
+  const brick = tile({ wall: '#4b3d3b', brick: 1, mortar: 'rgba(20,15,15,0.45)', win: [0, 0, 0, 0], glass: '#4b3d3b' });
+  return {
+    wkWalk: decal(concrete, 0xffffff), wkFlag: decal(flag, 0xffffff), wkBand: decal(band, 0xffffff),
+    wkBrick: new THREE.MeshStandardMaterial({ map: brick, color: 0xffffff, roughness: 0.9 }), wkCap: plain(0xd6d0c0, 0.85), wkMulch: plain(0x4a382c, 1),
+    wkBollard: plain(0x1a1b1d, 0.5, 0.3), shrubA: plain(0x58763a, 0.95), shrubB: plain(0x7b8541, 0.95), shrubC: plain(0x84402f, 0.95),
+    boulder: plain(0x8a857a, 1), boulderD: plain(0x6c675d, 1), rubble: plain(0xa39d8f, 1), rubbleD: plain(0x7f796c, 1), signPost: plain(0x1d1f22, 0.6), stair: plain(0xc3beb2, 0.9), stairWall: plain(0xa9a69c, 0.9),
+  };
+}
+const SITE_NOCAST = new Set(['wkWalk', 'wkFlag', 'wkBand']);
+function buildSite(ctx, bucket) {
+  const { terrain, colliders, floors } = ctx, H = (x, z) => terrain.heightAt(x, z);
+  const rings = ctx.data.buildings.filter(b => ['Steacie Building', 'Herzberg Laboratories', 'Richcraft Hall'].includes(b.name)).map(b => b.outer);
+  const free = (x, z) => !rings.some(r => pointIn(r, x, z));
+  const add = (key, g) => addTo(bucket, key, g);
+  const warn = (what, x, z) => { if (!free(x, z)) console.warn('east.js site: ' + what + ' inside a building at', x.toFixed(1), z.toFixed(1)); };
+  // ---- walk A: plateau corridor between Steacie's SE wall and Richcraft's SW face, up to the entrance (OSM footway 529478049 / entrance -49.3,379.7)
+  const A = [[-73.2, 400.6], [-68, 396.5], [-60, 390], [-54, 384.6], [-50.4, 381]];
+  const WA = 5.0;
+  add('wkWalk', ribbonGeo(H, A, WA, 0.17, 5, 0));
+  for (const s of [1, -1]) add('wkBand', ribbonGeo(H, A, 0.42, 0.19, 1.2, s * (WA / 2 - 0.21)));
+  // ---- upper walk H: along the north face of Herzberg's east wing, on the high ground (~12 m), to the head of the slope
+  const Hs = [[-100, 410.8], [-92, 408], [-86, 405.9], [-81.2, 404.5]];
+  add('wkWalk', ribbonGeo(H, Hs, 4.2, 0.17, 5, 0));
+  for (const s of [1, -1]) add('wkBand', ribbonGeo(H, Hs, 0.4, 0.19, 1.2, s * (2.1 - 0.2)));
+  // ---- stairs: Herzberg high ground -> plateau (solid steps on a carved bank, concrete cheek walls with caps, black rails)
+  { const [ax, az] = STAIR.a, [bx, bz] = STAIR.b, L = Math.hypot(bx - ax, bz - az), ux = (bx - ax) / L, uz = (bz - az) / L, nx = -uz, nz = ux, rot = -Math.atan2(uz, ux);
+    const yT = STAIR.yTop, yB = STAIR.yBot, n = Math.round((yT - yB) / 0.17), rise = (yT - yB) / n, run = L / n, hw = STAIR.w / 2;
+    const at = (u, v) => [ax + ux * u + nx * v, az + uz * u + nz * v], pitch = (u) => yT - (yT - yB) * u / L;
+    for (let i = 0; i < n; i++) { const u = (i + 0.5) * run, top = yT - (i + 1) * rise, [x, z] = at(u, 0); add('stair', box(run + 0.02, top - (pitch(u) - 0.6) , STAIR.w, x, pitch(u) - 0.6, z, rot)); }
+    for (const sg of [-1, 1]) {
+      for (let u = 0; u < L - 0.01; u += 2.0) { const l = Math.min(2.0, L - u), um = u + l / 2, [x, z] = at(um, sg * (hw + 0.17)); const top = pitch(u) + 0.95;
+        add('stairWall', box(l + 0.02, top - (pitch(u + l) - 1.2), 0.34, x, pitch(u + l) - 1.2, z, rot)); add('wkCap', box(l + 0.02, 0.08, 0.5, x, top, z, rot)); }
+      const [x0, z0] = at(0, sg * (hw - 0.05)), [x1, z1] = at(L, sg * (hw - 0.05)), ang = Math.atan2(yT - yB, L), rl = Math.hypot(L, yT - yB);
+      const r = new THREE.BoxGeometry(rl, 0.05, 0.05); r.rotateZ(ang); r.rotateY(rot); r.translate((x0 + x1) / 2, (yT + yB) / 2 + 1.0, (z0 + z1) / 2); add('wkBollard', r);
+      for (const u of [0.1, L / 2, L - 0.1]) { const [px, pz] = at(u, sg * (hw - 0.05)); add('wkBollard', box(0.05, 1.0, 0.05, px, pitch(u), pz)); }
+      colliders.addPolygon([at(0, sg * (hw - 0.05)), at(L, sg * (hw - 0.05)), at(L, sg * (hw + 0.4)), at(0, sg * (hw + 0.4))], yB - 2, yT + 1.6);
+    }
+    floors.push({ ring: [at(-0.2, -hw), at(L + 0.2, -hw), at(L + 0.2, hw), at(-0.2, hw)], kind: 'stairs', heightAt: (x, z) => yT - (yT - yB) * Math.min(1, Math.max(0, ((x - ax) * ux + (z - az) * uz) / L)) });
+  }
+  // ---- flagstone court in front of Richcraft's entrance (edge 2, t=.14 -> (-55,395))
+  const court = [[-69, 398], [-64.5, 393.2], [-58.3, 394.6], [-55.6, 399.5], [-57, 404.4], [-62, 404.9], [-65.6, 402.4]];
+  court.forEach(([x, z]) => warn('court', x, z));
+  add('wkFlag', patchGeo(H, court, 0.21, 4));
+  add('wkBand', ribbonGeo(H, [...court, court[0]], 0.4, 0.23, 1.2, 0));
+  // ---- bollards along the walk's grass side (photo: black bollards line the walk edge)
+  const bol = new THREE.CylinderGeometry(0.1, 0.1, 0.95, 8), bolCap = new THREE.SphereGeometry(0.1, 8, 4, 0, 6.283, 0, 1.571);
+  for (let i = 0; i < 8; i++) {
+    const sd = 3.2 + 2.0 * i, x = -73.2 + 0.79 * sd + 0.61 * 3.1, z = 400.6 - 0.61 * sd + 0.79 * 3.1, y = H(x, z);
+    add('wkBollard', bol.clone().translate(x, y + 0.475, z)); add('wkBollard', bolCap.clone().translate(x, y + 0.95, z));
+    colliders.addCircle(x, z, 0.16); warn('bollard', x, z);
+  }
+  // ---- planter beds: low dark-brick walls with limestone caps, mulch and shrubs (against Steacie's wall, Richcraft's faces)
+  const rnd = rng(11);
+  const planter = (p, q, nOut, depth = 1.3) => {
+    const dx = q[0] - p[0], dz = q[1] - p[1], L = Math.hypot(dx, dz), ux = dx / L, uz = dz / L, rot = -Math.atan2(dz, dx);
+    const off = depth / 2 + 0.12, cx = (p[0] + q[0]) / 2 + nOut[0] * off, cz = (p[1] + q[1]) / 2 + nOut[1] * off;
+    const y0 = Math.min(H(p[0] + nOut[0] * off, p[1] + nOut[1] * off), H(q[0] + nOut[0] * off, q[1] + nOut[1] * off)), top = Math.max(H(p[0], p[1]), H(q[0], q[1]), y0) + 0.52;
+    add('wkBrick', boxBrick(L, top - y0 + 0.3, depth, cx, y0 - 0.3, cz, rot));
+    add('wkMulch', box(L - 0.1, 0.04, depth - 0.2, cx, top, cz, rot));
+    for (const s of [1, -1]) { const lx = cx + nOut[0] * s * (depth / 2 - 0.12), lz = cz + nOut[1] * s * (depth / 2 - 0.12); add('wkCap', box(L + 0.1, 0.1, 0.34, lx, top - 0.02, lz, rot)); }
+    colliders.addPolygon([[cx - ux * L / 2 - nOut[0] * depth / 2, cz - uz * L / 2 - nOut[1] * depth / 2], [cx + ux * L / 2 - nOut[0] * depth / 2, cz + uz * L / 2 - nOut[1] * depth / 2],
+      [cx + ux * L / 2 + nOut[0] * depth / 2, cz + uz * L / 2 + nOut[1] * depth / 2], [cx - ux * L / 2 + nOut[0] * depth / 2, cz - uz * L / 2 + nOut[1] * depth / 2]], y0 - 0.3, top + 0.2);
+    for (let s = 0.6; s < L - 0.3; s += 0.95 + rnd() * 0.4) {
+      const x = p[0] + ux * s + nOut[0] * (off + (rnd() - 0.5) * 0.3), z = p[1] + uz * s + nOut[1] * (off + (rnd() - 0.5) * 0.3), r = 0.42 + rnd() * 0.3;
+      const g = new THREE.IcosahedronGeometry(r, 1); g.scale(1.15, 0.8, 1.15); g.translate(x, top + r * 0.55, z);
+      add(['shrubA', 'shrubB', 'shrubA', 'shrubC'][Math.floor(rnd() * 4)], g);
+    }
+  };
+  planter([-66.2, 387.4], [-53.4, 378.6], [0.57, 0.82]);  // Steacie SE wall
+  planter([-57.2, 390.4], [-50.3, 385.8], [-0.555, -0.832]); // Richcraft SW face (edge 1), stops short of the door
+  planter([-57.6, 392.6], [-56.3, 394.4], [-0.82, 0.574], 1.2); // flank the main door (edge 2)
+  planter([-52.5, 399.2], [-48.3, 405.2], [-0.82, 0.574], 1.2);
+  // ---- boulders on the lawn
+  const bgeo = new THREE.DodecahedronGeometry(1, 0);
+  for (const [x, z, r] of [[-72.5, 391.5, 0.8], [-71.2, 392.6, 0.5], [-61.5, 408.6, 0.7], [-74.6, 394.8, 0.55]]) {
+    const g = bgeo.clone(); g.scale(r * 1.2, r * 0.75, r); g.rotateY(x); g.translate(x, H(x, z) + r * 0.3, z); add(r > 0.65 ? 'boulder' : 'boulderD', g); colliders.addCircle(x, z, r * 0.9); warn('boulder', x, z);
+  }
+  // ---- plain red name signs on posts (no logo)
+  const red = { bg: '#b3262e', fg: '#ffffff', w: 2.1, h: 0.55, size: 56, lift: 1.55, mount: false };
+  const sign = (x, z, d, text) => { SIGNS.push({ ...red, x, z, y: H(x, z), ang: Math.atan2(d[0], d[1]), text, ex: 0.9 }); colliders.addCircle(x, z, 0.5); warn('sign ' + text, x, z); };
+  sign(-71.2, 394.7, [-0.55, 0.83], 'Richcraft Hall');
+  sign(-64.2, 389.2, [-0.45, 0.89], 'Steacie Building');
+  sign(-86.2, 401.6, [-0.9, 0.44], 'Herzberg Laboratories');
+  // ---- roadside P16 sign at the passage mouth (plain sans, facing the approach along University Dr)
+  { const x = -33.2, z = 431.2; SIGNS.push({ x, z, y: H(x, z), ang: Math.atan2(-0.81, 0.585), text: 'P16 Parking', bg: '#0c4a8a', fg: '#ffffff', w: 2.8, h: 0.8, size: 74, lift: 2.1, mount: false }); colliders.addCircle(x, z, 0.5); warn('P16 sign', x, z); }
+  // ---- river side of Richcraft: paved terrace with a limestone seat wall, rubble-stone bank wall along the water's edge
+  const T = [[-7.5, 441.6], [11.5, 430.6]];
+  T.forEach(([x, z]) => warn('terrace', x, z));
+  add('wkWalk', ribbonGeo(H, T, 3.2, 0.17, 5, 0));
+  for (const s of [1, -1]) add('wkBand', ribbonGeo(H, T, 0.36, 0.19, 1.2, s * 1.42));
+  { const [p, q] = [[-7.5 + 0.5 * 2.6, 441.6 + 0.865 * 2.6], [11.5 + 0.5 * 2.6, 430.6 + 0.865 * 2.6]]; // seat wall 2.6 m out
+    const dx = q[0] - p[0], dz = q[1] - p[1], L = Math.hypot(dx, dz), rot = -Math.atan2(dz, dx), n = Math.ceil(L / 4);
+    for (let i = 0; i < n; i++) { if (i === Math.floor(n / 2)) continue; const a = i / n, b = (i + 1) / n - 0.04 / n, x = p[0] + dx * (a + b) / 2, z = p[1] + dz * (a + b) / 2, l = L * (b - a), y = H(x, z);
+      add('wkBrick', boxBrick(l, 0.5, 0.5, x, y - 0.1, z, rot)); add('wkCap', box(l + 0.05, 0.09, 0.62, x, y + 0.4, z, rot));
+      const ux = dx / L, uz = dz / L; colliders.addPolygon([[x - ux * l / 2 - 0.3 * -uz, z - uz * l / 2 - 0.3 * ux], [x + ux * l / 2 - 0.3 * -uz, z + uz * l / 2 - 0.3 * ux], [x + ux * l / 2 + 0.3 * -uz, z + uz * l / 2 + 0.3 * ux], [x - ux * l / 2 + 0.3 * -uz, z - uz * l / 2 + 0.3 * ux]], y - 0.2, y + 0.6); }
+  }
+  // bank edge: first x (scanning east) where the ground falls below 3.6 m, for each z along the river frontage
+  const edge = []; for (let z = 438; z <= 478; z += 2) { for (let x = -60; x < 70; x += 0.5) if (H(x, z) < 3.6) { edge.push([x, z]); break; } }
+  const rr = rng(23), bg = new THREE.DodecahedronGeometry(1, 0), line = densify(edge, 0.7);
+  for (const [x, z] of line) for (const [off, up, sc] of [[-0.8, 0.45, 0.38], [-0.2, 0.2, 0.44], [0.45, -0.1, 0.5]]) {
+    const jx = x + off + (rr() - 0.5) * 0.4, jz = z + (rr() - 0.5) * 0.5, r = sc * (0.7 + rr() * 0.6), y = H(jx, jz);
+    const g = bg.clone(); g.scale(r * 1.3, r * 0.8, r); g.rotateY(rr() * 6); g.rotateX((rr() - 0.5) * 0.4); g.translate(jx, Math.max(y, 2.4) + r * 0.55 + up * 0.4, jz);
+    add(rr() < 0.4 ? 'rubbleD' : 'rubble', g);
+  }
+  if (edge.length) { const e = edge.map(([x, z]) => [x - 0.2, z]); for (let i = 0; i + 1 < e.length; i++) { const [ax, az] = e[i], [bx2, bz] = e[i + 1], l = Math.hypot(bx2 - ax, bz - az), mx = (ax + bx2) / 2, mz = (az + bz) / 2, ang = Math.atan2(bz - az, bx2 - ax); colliders.addPolygon([[ax - 0.4, az], [bx2 - 0.4, bz], [bx2 + 0.8, bz], [ax + 0.8, az]], H(mx, mz) - 1.5, H(mx, mz) + 0.9); } }
 }
 
 // ---------- build ----------
@@ -405,6 +642,15 @@ export function build(ctx) {
     roof: plain(0x5a5d60, 0.95), trim: plain(0xc9c6bf, 0.9), mech: plain(0x8d9094, 0.8, 0.2),
     mechTop: plain(0x5a5d60, 0.9), skylight: plain(0x9fc3cf, 0.2, 0.3), uniGlassBox: plain(0x8fb4c6, 0.15, 0.3), uniPier: plain(0x4a3a37, 0.9), door: plain(0xa9cad6, 0.15, 0.2), doorFrame: plain(0x4a5560, 0.5, 0.3), canopy: plain(0x4a5560, 0.5, 0.3), slab: plain(0xc8c8c6, 0.8, 0.05), asphalt: dbl(0x68696b), walk: dbl(0xb4b2ab), passWall: dbl(0x9a978f), soffit: dbl(0xb9b6ae), lamp: new THREE.MeshBasicMaterial({ color: 0xfff3d0 }), plinth: plain(0x9d9a93, 0.95), step: plain(0xb8b4aa, 0.95),
   };
+  buildSite(ctx, bucket);
+  const bucket2 = new Map();
+  const sm = siteMats();
+  Object.assign(fixed, sm, {
+    hallFloor: dbl(0x6d6c68), hallWall: dbl(0x8f8c85), col: plain(0xb8b5ac, 0.9), bay: dbl(0xe9e6da), bayY: dbl(0xe2b814),
+    carA: plain(0x2d3f5e, 0.4, 0.3), carB: plain(0xb9bdc0, 0.4, 0.3), carC: plain(0x7a2a2a, 0.4, 0.3), carD: plain(0x1c1d1f, 0.4, 0.3),
+    carDark: plain(0x111214, 0.9), carGlass: plain(0x222b33, 0.2, 0.4), barPost: plain(0xd9b11a, 0.6),
+    barStripe: new THREE.MeshStandardMaterial({ map: stripeTex(), roughness: 0.6 }),
+  });
   const group = new THREE.Group(); group.name = 'landmarks-east';
   for (const [key, geos] of bucket) {
     let m;
@@ -418,16 +664,17 @@ export function build(ctx) {
     const merged = mergeGeometries(clean, false);
     if (!merged) continue;
     const mesh = new THREE.Mesh(merged, m);
-    mesh.castShadow = true; mesh.receiveShadow = true; group.add(mesh);
+    mesh.castShadow = !SITE_NOCAST.has(key); mesh.receiveShadow = true; group.add(mesh);
   }
   for (const sg of SIGNS) {
-    const cv = document.createElement('canvas'); cv.width = 512; cv.height = 128;
-    const g = cv.getContext('2d'); g.fillStyle = '#23262b'; g.fillRect(0, 0, 512, 128);
-    g.fillStyle = '#f2f2f2'; g.font = 'bold 64px Arial, Helvetica, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(sg.text, 256, 66);
-    const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace;
-    const m = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 0.6), new THREE.MeshBasicMaterial({ map: t, side: THREE.DoubleSide }));
-    m.position.set(sg.x, sg.y + 1.9, sg.z); m.rotation.y = sg.ang; group.add(m);
-    for (const k of [-1, 1]) { const p = new THREE.Mesh(new THREE.BoxGeometry(0.1, 2.2, 0.1), plain(0x1d1f22)); p.position.set(sg.x + Math.cos(sg.ang) * k * 1.1, sg.y + 1.1, sg.z - Math.sin(sg.ang) * k * 1.1); group.add(p); }
+    const cv = document.createElement('canvas'); cv.width = 512; cv.height = Math.round(512 * (sg.h || 0.6) / (sg.w || 2.4));
+    const g = cv.getContext('2d'); g.fillStyle = sg.bg || '#23262b'; g.fillRect(0, 0, cv.width, cv.height);
+    g.fillStyle = sg.fg || '#f2f2f2'; let fs = sg.size || 64; g.font = `bold ${fs}px Arial, Helvetica, sans-serif`; while (g.measureText(sg.text).width > cv.width * 0.92 && fs > 12) { fs -= 2; g.font = `bold ${fs}px Arial, Helvetica, sans-serif`; } g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(sg.text, cv.width / 2, cv.height / 2 + 3);
+    const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+    const lift = sg.lift ?? 1.9, m = new THREE.Mesh(new THREE.PlaneGeometry(sg.w || 2.4, sg.h || 0.6), new THREE.MeshBasicMaterial({ map: t, side: THREE.DoubleSide }));
+    m.position.set(sg.x, sg.y + lift, sg.z); m.rotation.y = sg.ang; group.add(m);
+    if (!sg.mount) for (const k of [-1, 1]) { const px = sg.x + Math.cos(sg.ang) * k * ((sg.w || 2.4) / 2 - 0.1), pz = sg.z - Math.sin(sg.ang) * k * ((sg.w || 2.4) / 2 - 0.1); addTo(bucket2, 'signPost', box(0.08, lift + 0.1, 0.08, px, sg.y, pz)); }
   }
+  for (const [key, geos] of bucket2) { const merged = mergeGeometries(geos.map(g => { const n = g.index ? g.toNonIndexed() : g; return n; }), false); if (merged) { const mm = new THREE.Mesh(merged, fixed[key]); mm.castShadow = true; group.add(mm); } }
   scene.add(group);
 }
