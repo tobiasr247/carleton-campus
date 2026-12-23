@@ -1,4 +1,4 @@
-# Campus Drive
+# CU Simulator
 
 A fan-made 3D version of the Carleton University campus in Ottawa that runs in your browser. Walk it, drive it, or ride the bus and the train on a fall afternoon. Not affiliated with Carleton University.
 

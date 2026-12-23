@@ -7,6 +7,7 @@ in `index.html` (the claude.ai artifact CSP allows cdn.jsdelivr.net/npm and noth
 ## Decisions (from the user, 2026-12-04) — do not relitigate
 - Phase 1 = above ground only. **No tunnels yet** (phase 2). Don't build tunnel geometry.
 - **Round 8 (user, 2026-12-23) replaces the style and walking-only lines below:** semi-realistic look (textures, leafy trees, reflections, bright clean colours), 10 drivable vehicles, rideable buses + train, Low/Medium/High quality, GitHub Pages + itch.io (`python -I tools/package.py`). See docs/ROUND8.md for shared pieces (quality.js, materials.js, interact.js, player.setRide) and new modules (station.js, transit.js, vehicles.js, vehicle-models.js). No real logos or brands.
+- Name shown in the game: **CU Simulator** (user, 2026-12-23). Repo, Vercel project and links keep their names (carleton-campus, campus-drive).
 - (old) Style: **clean stylized** — real colours/materials per building (brick, concrete, glass), procedural
   window bands. Not photoreal, not cartoon.
 - Camera: **first person** (WASD + mouse, Shift sprint, Space jump).

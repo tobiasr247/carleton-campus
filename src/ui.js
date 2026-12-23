@@ -203,7 +203,7 @@ export function build(ctx) {
     if (menu) {
       const start = s === 'start';
       view('main');
-      $('.hud-card h1').innerHTML = start ? 'Campus <span>Drive</span>' : 'Paused';
+      $('.hud-card h1').innerHTML = start ? 'CU <span>Simulator</span>' : 'Paused';
       $('.hud-card .sub').textContent = start ? 'A fan-made Carleton campus. Walk it, drive it, ride the bus and the train.' : 'The buses and trains keep running.';
       goBtn.textContent = start ? 'Play' : 'Resume';
       mapBtn.hidden = start; $('[data-act=controls]').style.gridColumn = start ? 'span 2' : '';
