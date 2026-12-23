@@ -47,7 +47,7 @@ Round 6b: **Hartwells Locks** are built by `src/locks.js` (orchestrator): steppe
 Round 7: `ctx.canopy` = data/canopy.json (`tools/canopy.py`: lidar DSM−DTM tree crowns [x,z,h,r], 11.5k) drives trees.js; OSM trees only where no crown is within 3 m. core.js owns the library NW edge (`ctx.coreZones`; structures.js skips macodrum-quad-ramp / macodrum-ramp-wall / quad-seating-steps). east.js builds P16 under Richcraft and the Herzberg–Steacie–Richcraft walk. Test aid: `?tick` drives the loop with setInterval (the browser pane runs no requestAnimationFrame while covered).
 Round 8 engine notes: `src/geom.js` pip = shared fast point-in-polygon (use it); `src/chunk.js` tiles big meshes after build; `src/sort.js` draws ground last;
 `src/quality.js` picks the resolution during warm-up (never resize the canvas in play: 1-2 s freeze). `__campus.loadTimes` = ms per load step. Syntax: `bash tools/check.sh`.
-UHD 630, Medium, 1280x720: 45-56 fps, ~13 s cold load. itch.io zip: `python -I tools/package.py` -> dist/campus-drive.zip.
+UHD 630, Medium, 1280x720: 45-56 fps on a quiet laptop, 27-39 with other apps busy; first visit loads in 21-26 s from Pages (7-8 s is shader warm-up). itch.io zip: `python -I tools/package.py` -> dist/campus-drive.zip.
 Signs/lettering: plain sans-serif only, never Carleton logo or wordmark-style serif lettering. Scorecard: docs/AGENTS.md.
 
 ## Coordinates & data (data/campus.json)
