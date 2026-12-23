@@ -94,3 +94,10 @@ turned "add more trees" into a measured 11.5k-crown layer; (2) an agent editing 
 that hid all slope walls — always read the console after integrating, warnings and errors both; (3) the browser pane runs no
 rAF while covered: use `?tick` for automated walks; (4) a "stuck" walk can be the route, not the geometry — derive the
 stair axis from its floor ring before calling it broken.
+
+## Round 8 (2026-12-23): Campus Drive (driving, transit, station, semi-realistic look)
+Grades: A2 A- · A3 B+ · A4 A- · A5 A- · A6 A · A7 A · A8 A · A11 A- · A12 A · A13 A · A14 A · A15 A- · A16 A (details in docs/team/).
+Orchestrator lessons: (1) the 1-2 s freezes were my own dynamic-resolution code: resizing the canvas is slow, so choose the
+resolution behind the loading screen; (2) measure frame time only when no agent uses the GPU, and take the best of many runs;
+(3) draw order was free speed: ground last cut 30 -> 22 ms; (4) 40 % of load time was point-in-polygon without a bounding box;
+(5) plain `node --check` misses errors in ES modules: use tools/check.sh; (6) average fps hides freezes: log every frame over 60 ms.

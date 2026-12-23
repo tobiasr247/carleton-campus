@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vehicle viewer</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#aeb6bf;font:12px system-ui,sans-serif}canvas{display:block}.l{position:fixed;color:#111;pointer-events:none;white-space:nowrap}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<script type="module">
+// ?id=hypercar  &view=f34|r34|side|front|rear|top|driver|hood|low   &far=1  &steer=0.4  &lights=1 &brake=1 &q=low. Drag to orbit.
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { SPECS, makeVehicle } from '../src/vehicle-models.js';
+const P = new URLSearchParams(location.search), one = P.get('id'), view = P.get('view') || 'f34', low = P.get('q') === 'low';
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setSize(innerWidth, innerHeight); renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+renderer.outputColorSpace = THREE.SRGBColorSpace; renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap; document.body.appendChild(renderer.domElement);
+const env = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
+const ctx = { quality: { level: low ? 'low' : 'medium', reflections: !low } };
+const list = one ? [SPECS.find(s => s.id === one)] : P.get('ids') ? P.get('ids').split(',').map(i => SPECS.find(s => s.id === i)) : SPECS;
+const items = list.map(spec => {
+  const scene = new THREE.Scene(); scene.background = new THREE.Color(0xaeb6bf); if (!low) scene.environment = env;
+  scene.environmentIntensity = 0.85;
+  scene.add(new THREE.HemisphereLight(0xdfe9f5, 0x6b6660, low ? 2 : 0.8));
+  const sun = new THREE.DirectionalLight(0xfff0dd, 1.8); sun.position.set(-5, 8, -3); sun.castShadow = true; sun.shadow.mapSize.set(1024, 1024);
+  Object.assign(sun.shadow.camera, { left: -5, right: 5, top: 5, bottom: -5 }); sun.shadow.bias = -0.0005; sun.shadow.normalBias = 0.02; scene.add(sun);
+  const floor = new THREE.Mesh(new THREE.CircleGeometry(30, 48).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x80858c, roughness: 0.95 })); floor.receiveShadow = true; scene.add(floor);
+  const v = makeVehicle(spec.id, THREE, ctx); scene.add(v.group);
+  if (P.has('far')) v.setLOD('far');
+  const steer = +P.get('steer') || 0;
+  for (const w of v.wheels) if (w.steer) w.node.rotation.y = steer;
+  if (v.steeringWheel) v.steeringWheel.rotation.z = steer * v.steeringWheel.userData.ratio;
+  v.setLights(P.has('lights')); v.setBrake(P.has('brake'));
+  const el = document.createElement('div'); el.className = 'l'; document.body.appendChild(el);
+  return { spec, scene, v, el, cam: new THREE.PerspectiveCamera(30, 1, 0.05, 200) };
+});
+let yaw = null, pitch = 0, zoom = +P.get('zoom') || 1;
+const ANG = { f34: [-0.68, 0.27], r34: [Math.PI + 0.68, 0.27], side: [-Math.PI / 2, 0.06], front: [0, 0.1], rear: [Math.PI, 0.12], top: [-Math.PI / 2, 1.45], low: [-0.55, 0.07] };
+function frame(it, aspect) {
+  const { spec: s, cam } = it; cam.aspect = aspect;
+  if (view === 'driver' || view === 'hood') {
+    const p = view === 'driver' ? s.seat : s.hood; cam.fov = view === 'driver' ? 75 : 70; cam.position.set(...p);
+    const y = yaw ?? 0; cam.lookAt(p[0] - Math.sin(y) * 4, p[1] - (view === 'driver' ? 0 : 0.6) + pitch * 3, p[2] - Math.cos(y) * 4);
+  } else {
+    const [a0, b0] = ANG[view] || ANG.f34, a = yaw ?? a0, b = Math.max(0.02, b0 + pitch), size = Math.max(s.length, s.height * 1.7, 1.8);
+    const d = size * (view === 'side' || view === 'top' ? 1.3 : 1.2) / Math.tan(15 * Math.PI / 180) / Math.min(aspect, 2.7) * (one ? 0.74 : 0.72) / zoom;
+    const ty = s.height * 0.42; cam.fov = 30;
+    cam.position.set(Math.sin(a) * Math.cos(b) * d, ty + Math.sin(b) * d, -Math.cos(a) * Math.cos(b) * d); cam.lookAt(0, ty, 0);
+  }
+  cam.updateProjectionMatrix();
+}
+function render() {
+  const W = innerWidth, H = innerHeight, cols = one ? 1 : +P.get('cols') || 3, rows = Math.ceil(items.length / cols), w = W / cols, h = H / rows;
+  renderer.setScissorTest(true);
+  items.forEach((it, i) => {
+    const x = (i % cols) * w, y = Math.floor(i / cols) * h;
+    frame(it, w / h); renderer.setViewport(x, H - y - h, w, h); renderer.setScissor(x, H - y - h, w, h); renderer.render(it.scene, it.cam);
+    const c = renderer.info.render; it.el.style.left = x + 6 + 'px'; it.el.style.top = y + 4 + 'px';
+    it.el.textContent = `${it.spec.id} · ${it.spec.name} · ${Math.round(it.v.tris / 1000 * 10) / 10}k near · drawn ${c.calls} calls ${(c.triangles / 1000).toFixed(1)}k (incl floor+shadow)`;
+  });
+}
+addEventListener('pointermove', e => { if (e.buttons) { yaw = (yaw ?? (ANG[view] || [0])[0]) + e.movementX * 0.01; pitch += e.movementY * 0.005; render(); } });
+addEventListener('wheel', e => { zoom *= e.deltaY > 0 ? 0.9 : 1.1; render(); });
+addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); render(); });
+render(); setTimeout(render, 500);
+window.__items = items; window.__render = render;
+</script>
+</body>
+</html>

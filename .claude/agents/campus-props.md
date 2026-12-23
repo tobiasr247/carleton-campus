@@ -24,3 +24,4 @@ Your role: Street furniture, lamps, signals, signs.
 
 ## Lessons from your evaluations (training: follow these)
 - Match clearance margins to the widths the ground actually renders, so surveyed positions aren't dropped needlessly.
+- Drive into a new collider with real keys.

@@ -26,3 +26,4 @@ Your role: Trees and vegetation.
 - The photo comparison is a required deliverable: name the photo and the screenshot.
 - Make sure the camera is outside buildings (red banner = inside).
 - Re-shoot after your last visual tweak; a change you never saw is unverified.
+- Simulate fast movement (car speed), not only walking.

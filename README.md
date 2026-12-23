@@ -1,25 +1,31 @@
-# Carleton Campus
+# Campus Drive
 
-A walkable 3D version of Carleton University in Ottawa that runs in your browser. Walk around the campus in first person on a fall afternoon.
+A fan-made 3D version of the Carleton University campus in Ottawa that runs in your browser. Walk it, drive it, or ride the bus and the train on a fall afternoon. Not affiliated with Carleton University.
 
 **Play:** https://tobiasr247.github.io/carleton-campus/
 
-![The quad by MacOdrum Library](docs/img/quad.png)
+![The quad by MacOdrum Library](docs/img/quad.jpg)
 
 ## Controls
 
 | Key | Action |
 |---|---|
-| Click | Start (captures the mouse; if it can't, drag to look) |
+| Click Play | Start (captures the mouse; if it can't, drag to look) |
+| E | Get in or out of a vehicle, bus or train |
 | W A S D | Move |
 | Mouse / arrow keys | Look / turn |
 | Shift | Sprint |
-| Space | Jump |
+| Space | Jump, or handbrake while driving |
+| C / R / N | While driving: change camera / reset / sound |
+| Esc | Menu, with Low, Medium and High graphics |
 | M | Campus map: search for a building or click to teleport |
 | H | Help |
 
 ## What's in it
 
+- Ten vehicles to drive, from an e-scooter to a hypercar. All designs are original.
+- Campus buses and trains that run on their own and that you can ride.
+- A detailed train station, and about 12,600 trees placed from lidar and city tree data.
 - Real building heights from the City of Ottawa's 2020 LiDAR survey.
 - The real campus layout from OpenStreetMap: about 880 buildings, roads and paths, the Rideau River, the canal, the O-Train line and real tree positions.
 - Detailed landmarks: Dunton Tower, MacOdrum Library and the quad, Nicol, Richcraft, Canal, Nideyinàn (the old Unicentre), Mackenzie and Minto CASE.

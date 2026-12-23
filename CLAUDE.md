@@ -6,7 +6,8 @@ in `index.html` (the claude.ai artifact CSP allows cdn.jsdelivr.net/npm and noth
 
 ## Decisions (from the user, 2026-12-04) — do not relitigate
 - Phase 1 = above ground only. **No tunnels yet** (phase 2). Don't build tunnel geometry.
-- Style: **clean stylized** — real colours/materials per building (brick, concrete, glass), procedural
+- **Round 8 (user, 2026-12-23) replaces the style and walking-only lines below:** semi-realistic look (textures, leafy trees, reflections, bright clean colours), 10 drivable vehicles, rideable buses + train, Low/Medium/High quality, GitHub Pages + itch.io (`python -I tools/package.py`). See docs/ROUND8.md for shared pieces (quality.js, materials.js, interact.js, player.setRide) and new modules (station.js, transit.js, vehicles.js, vehicle-models.js). No real logos or brands.
+- (old) Style: **clean stylized** — real colours/materials per building (brick, concrete, glass), procedural
   window bands. Not photoreal, not cartoon.
 - Camera: **first person** (WASD + mouse, Shift sprint, Space jump).
 - Season: **fall, daytime**.
@@ -44,6 +45,9 @@ grid kept in data/ottawa/terrain_contour.json; `--contours` rebuilds it). After 
 data/streetlights.json (City of Ottawa lights [x,z,poleH,head,poleType,lightType]). Credit OGL-Canada stays in index.html.
 Round 6b: **Hartwells Locks** are built by `src/locks.js` (orchestrator): stepped stone chamber walls (lower 13.0 / upper 16.15 m), gates with walkways, chamber water; it exports `LOCK_AREA`/`LOCK_WAYS`/`LOCK_STEPS`, which ground.js and structures.js skip. main.js runs an `afterPrepare(ctx)` hook on every module after all prepares and before `terrain.finalize` (locks.js re-cuts its chambers there). structures.js `BRIDGE_OVERRIDE[id]` = {ends:[y|null,y|null], fill, back, blend, camber} pins approach ground (Rideau AT bridge 1119504204, O-Train bridge 43932582). `ctx.player.face(yaw)` turns without re-seating (tests).
 Round 7: `ctx.canopy` = data/canopy.json (`tools/canopy.py`: lidar DSM−DTM tree crowns [x,z,h,r], 11.5k) drives trees.js; OSM trees only where no crown is within 3 m. core.js owns the library NW edge (`ctx.coreZones`; structures.js skips macodrum-quad-ramp / macodrum-ramp-wall / quad-seating-steps). east.js builds P16 under Richcraft and the Herzberg–Steacie–Richcraft walk. Test aid: `?tick` drives the loop with setInterval (the browser pane runs no requestAnimationFrame while covered).
+Round 8 engine notes: `src/geom.js` pip = shared fast point-in-polygon (use it); `src/chunk.js` tiles big meshes after build; `src/sort.js` draws ground last;
+`src/quality.js` picks the resolution during warm-up (never resize the canvas in play: 1-2 s freeze). `__campus.loadTimes` = ms per load step. Syntax: `bash tools/check.sh`.
+UHD 630, Medium, 1280x720: 45-56 fps, ~13 s cold load. itch.io zip: `python -I tools/package.py` -> dist/campus-drive.zip.
 Signs/lettering: plain sans-serif only, never Carleton logo or wordmark-style serif lettering. Scorecard: docs/AGENTS.md.
 
 ## Coordinates & data (data/campus.json)

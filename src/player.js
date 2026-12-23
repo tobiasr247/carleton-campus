@@ -1,11 +1,11 @@
 // A1 — colliders + first-person controller.
-const R = 0.35, EYE = 1.7, CELL = 20, STEP = 0.45, MAX_SLOPE = 1.0; // MAX_SLOPE = rise/run (45 deg)
+const RAD = 0.35, EYE = 1.7, CELL = 20, STEP = 0.45, MAX_SLOPE = 1.0; // MAX_SLOPE = rise/run (45 deg)
 const WALK = 4.5, SPRINT = 9, G = 22, JUMP = 7.2;
 
 export function createColliders() {
-  const polys = [], circles = [];
+  const polys = [], circles = [], dynamic = [];
   return {
-    polys, circles,
+    polys, circles, dynamic, // dynamic: moving circles {x,z,r,minY,maxY,owner}, mutate in place each frame (vehicles, bus, train)
     // minY/maxY are ABSOLUTE world y (missing = infinite).
     addPolygon(ring, minY = -1e9, maxY = 1e9) {
       let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9;
@@ -71,7 +71,8 @@ export function createWorld(colliders) {
     for (const c of colliders.circles) add(Math.floor(c.x / CELL), Math.floor(c.z / CELL), 1, c);
   }
   // Push (pos) out of everything overlapping at feet height y. Returns true if anything moved it.
-  function resolve(pos, feetY) {
+  // r/height: body size (default = player). ignore: owner whose dynamic circles are skipped (a vehicle's own).
+  function resolve(pos, feetY, R = RAD, height = EYE, ignore = null) {
     ensure();
     let moved = false;
     for (let iter = 0; iter < 4; iter++) {
@@ -84,7 +85,7 @@ export function createWorld(colliders) {
         for (let i = 0; i < c.length; i += 2) {
           const o = c[i + 1];
           if (o._s === stamp) continue; o._s = stamp;
-          if (o.minY > feetY + EYE || o.maxY < feetY + 0.05) continue; // no vertical overlap with [feet, head]
+          if (o.minY > feetY + height || o.maxY < feetY + 0.05) continue; // no vertical overlap with [feet, head]
           if (c[i] === 1) {
             const dx = pos.x - o.x, dz = pos.z - o.z, rr = o.r + R, d2 = dx * dx + dz * dz;
             if (d2 < rr * rr) {
@@ -93,9 +94,14 @@ export function createWorld(colliders) {
             }
           } else {
             if (pos.x < o.x0 - R || pos.x > o.x1 + R || pos.z < o.z0 - R || pos.z > o.z1 + R) continue;
-            if (pushOutOfPoly(pos, o.ring)) any = true;
+            if (pushOutOfPoly(pos, o.ring, R)) any = true;
           }
         }
+      }
+      for (const o of colliders.dynamic) {
+        if (o.owner === ignore && ignore || o.minY > feetY + height || o.maxY < feetY + 0.05) continue;
+        const dx = pos.x - o.x, dz = pos.z - o.z, rr = o.r + R, d = Math.hypot(dx, dz) || 1e-4;
+        if (d < rr) { pos.x = o.x + dx / d * rr; pos.z = o.z + dz / d * rr; any = true; }
       }
       if (!any) break;
       moved = true;
@@ -113,7 +119,7 @@ export function createWorld(colliders) {
   return { resolve, blocked, ensure };
 }
 
-function pushOutOfPoly(pos, ring) {
+function pushOutOfPoly(pos, ring, R = RAD) {
   let best = 1e18, bx = 0, bz = 0;
   const n = ring.length;
   for (let i = 0, j = n - 1; i < n; j = i++) {
@@ -158,6 +164,7 @@ export function defaultSpawn(data, world, gfn = () => 0) {
   const cen = b => { let x = 0, z = 0; for (const p of b.outer) { x += p[0]; z += p[1]; } return [x / b.outer.length, z / b.outer.length]; };
   const lib = find(/macodrum/i), dun = find(/dunton/i);
   if (!lib) return { x: 0, z: 0, yaw: 0 };
+  { const f = findFree(world, -216, 408, gfn); if (Math.hypot(f.x + 216, f.z - 408) < 4) return { x: f.x, z: f.z, yaw: 1.07 }; } // the quad, facing Dunton and the library
   const [lx, lz] = cen(lib);
   const [dx, dz] = dun ? cen(dun) : [lx, lz - 100];
   const base = Math.atan2(dz - lz, dx - lx);
@@ -264,23 +271,32 @@ export function build(ctx) {
   spawn = spawn || defaultSpawn(data, world, gTerr);
   place(spawn.x, spawn.z); yaw = spawn.yaw;
 
+  let ride = null;
   ctx.player = {
-    position: pos,
+    position: pos, world, ground, // world.resolve(pos, feetY, r, height, ignoreOwner), ground.groundAt(x, z, feet)
+    get riding() { return ride; }, get pitch() { return pitch; },
+    // Riding: player physics stops, the body hides, and the ride's own onUpdate must set camera.position/rotation each
+    // frame. Mouse look still changes player.yaw/pitch. setRide(null, {x, z, yaw}) steps out at the nearest free spot.
+    setRide(r, out) {
+      ride = r; avatar.mesh.visible = !r; vel.x = vel.z = 0;
+      if (!r) { ctx.camera.up.set(0, 1, 0); const o = out || pos, y = out?.y ?? gTerr(o.x, o.z) + STEP, f = findFree(world, o.x, o.z, (a, b) => ground.groundAt(a, b, y)); pos.x = f.x; pos.z = f.z; feet = ground.groundAt(f.x, f.z, y); pos.y = feet + EYE; vy = 0; onGround = true; stepOff = 0; pitch = 0; if (out?.yaw !== undefined) yaw = out.yaw; }
+    },
     get yaw() { return yaw; },
     get feet() { return feet; },
     get onGround() { return onGround; },
     face(y) { yaw = y; }, // turn in place (tests, ui)
-    teleport(x, z, y = yaw) {
-      const f = findFree(world, x, z, gTerr);
-      place(f.x, f.z); vel.x = vel.z = 0; yaw = y;
+    teleport(x, z, y = yaw, feetY = null) { // feetY: land on the highest floor at or below it (platforms, decks); default = terrain level
+      const g = feetY === null ? gTerr : (a, b) => ground.groundAt(a, b, feetY);
+      const f = findFree(world, x, z, g);
+      place(f.x, f.z); if (feetY !== null) { feet = g(f.x, f.z); pos.y = feet + EYE; } vel.x = vel.z = 0; yaw = y;
     },
   };
 
   // --- overlay ---
-  const ov = document.createElement('div');
+  const ov = document.createElement('div'); ov.id = 'play-overlay';
   ov.style.cssText = 'position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:rgba(10,10,14,.55);color:#fff;font:15px system-ui,sans-serif;cursor:pointer;z-index:50;user-select:none';
   ov.innerHTML = '<div style="padding:14px 30px;background:#C8102E;border-radius:6px;font-size:22px;font-weight:600;letter-spacing:.3px">Click to explore Carleton</div>' +
-    '<div style="opacity:.85;font-size:13px;letter-spacing:.5px">WASD · Shift sprint · Space jump · M map</div>';
+    '<div style="opacity:.85;font-size:13px;letter-spacing:.5px">WASD · Shift sprint · Space jump · E drive / board · M map</div>';
   document.body.appendChild(ov);
   const el = renderer.domElement;
   const locked = () => document.pointerLockElement === el;
@@ -298,7 +314,7 @@ export function build(ctx) {
   addEventListener('keydown', e => {
     if (inField(e)) return;
     if (e.code === 'Escape' && !locked()) { if (playing) setPlaying(false); return; }
-    if (playing && CODES.has(e.code)) { keys[e.code] = true; e.preventDefault(); }
+    if (playing) { keys[e.code] = true; if (CODES.has(e.code)) e.preventDefault(); }
   });
   addEventListener('keyup', e => { keys[e.code] = false; });
   addEventListener('blur', clearKeys);
@@ -311,6 +327,7 @@ export function build(ctx) {
     pitch = Math.max(-1.5, Math.min(1.5, pitch - e.movementY * 0.0022));
   });
 
+  ctx.input = { keys, get playing() { return playing; }, play: () => setPlaying(true) }; // keys[code] = held
   let first = true, dbgN = 0;
   const dbg = params.has('dbg'); // ?dbg: after a few frames, teleport onto a hill and publish eye-vs-terrain in document.title
   onUpdate(dt => {
@@ -320,6 +337,7 @@ export function build(ctx) {
       if (!at) { const s = defaultSpawn(data, world, gTerr); place(s.x, s.z); yaw = s.yaw; }
       else { const f = findFree(world, pos.x, pos.z, gTerr); place(f.x, f.z); }
     }
+    if (ride) return;
     const f = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0);
     const s = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0);
     yaw -= ((keys.ArrowRight ? 1 : 0) - (keys.ArrowLeft ? 1 : 0)) * 1.8 * dt;

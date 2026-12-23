@@ -2,6 +2,7 @@
 // City of Ottawa 2 m contours + LOD1 building bases). y = elevation above `datum` (metres ASL).
 // ctx.terrain = { heightAt(x,z), minUnder(ring), maxUnder(ring), datum, cell, flatten(ring, y) }
 
+import { pip } from './geom.js';
 export async function loadTerrain(url = 'data/terrain.json') {
   const t = await (await fetch(url)).json();
   const bin = atob(t.h);
@@ -95,22 +96,23 @@ export async function loadTerrain(url = 'data/terrain.json') {
     }
     const profAt = (s) => { const f = s / total * (n - 1), i = Math.min(n - 2, Math.floor(f)), u = f - i; return prof[i] * (1 - u) + prof[i + 1] * u; };
     const reach = width / 2 + blend;
-    let mnx = Infinity, mxx = -Infinity, mnz = Infinity, mxz = -Infinity;
-    for (const [x, z] of pts) { mnx = Math.min(mnx, x); mxx = Math.max(mxx, x); mnz = Math.min(mnz, z); mxz = Math.max(mxz, z); }
-    const j0 = Math.max(0, Math.floor((mnx - reach - x0) / cell)), j1 = Math.min(nx - 1, Math.ceil((mxx + reach - x0) / cell));
-    const i0 = Math.max(0, Math.floor((mnz - reach - z0) / cell)), i1 = Math.min(nz - 1, Math.ceil((mxz + reach - z0) / cell));
-    for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
-      const x = x0 + j * cell, z = z0 + i * cell;
-      let best = Infinity, along = 0;
-      for (let a = 0; a < pts.length - 1; a++) {
-        const [ax, az] = pts[a], [bx, bz] = pts[a + 1], dx = bx - ax, dz = bz - az, L2 = dx * dx + dz * dz || 1;
-        const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / L2));
-        const d = Math.hypot(x - ax - dx * t, z - az - dz * t);
-        if (d < best) { best = d; along = acc[a] + (acc[a + 1] - acc[a]) * t; }
+    // nearest segment per cell, visiting only cells within reach of each segment
+    const near = new Map();
+    for (let a = 0; a < pts.length - 1; a++) {
+      const [ax, az] = pts[a], [bx, bz] = pts[a + 1], dx = bx - ax, dz = bz - az, L2 = dx * dx + dz * dz || 1;
+      const j0 = Math.max(0, Math.floor((Math.min(ax, bx) - reach - x0) / cell)), j1 = Math.min(nx - 1, Math.ceil((Math.max(ax, bx) + reach - x0) / cell));
+      const i0 = Math.max(0, Math.floor((Math.min(az, bz) - reach - z0) / cell)), i1 = Math.min(nz - 1, Math.ceil((Math.max(az, bz) + reach - z0) / cell));
+      for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
+        const x = x0 + j * cell, z = z0 + i * cell, t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / L2));
+        const ex = x - ax - dx * t, ez = z - az - dz * t, d = Math.sqrt(ex * ex + ez * ez);
+        if (d > reach) continue;
+        const k = i * nx + j, o = near.get(k), along = acc[a] + (acc[a + 1] - acc[a]) * t;
+        if (!o) near.set(k, [d, along]); else if (d < o[0]) { o[0] = d; o[1] = along; }
       }
-      if (best > reach) continue;
-      const k = best <= width / 2 ? 1 : 1 - (best - width / 2) / blend, s = k * k * (3 - 2 * k);
-      h[i * nx + j] = h[i * nx + j] * (1 - s) + profAt(along) * s;
+    }
+    for (const [k, [best, along]] of near) {
+      const w = best <= width / 2 ? 1 : 1 - (best - width / 2) / blend, s = w * w * (3 - 2 * w);
+      h[k] = h[k] * (1 - s) + profAt(along) * s;
     }
   }
   // Lower-only: every grid node within width/2 + margin of segment a->b is pushed down to at most the line y0->y1.
@@ -157,11 +159,4 @@ export async function loadTerrain(url = 'data/terrain.json') {
   return { heightAt, minUnder, maxUnder, flatten, carveLine, gradeRoad, lowerBelow, finalize, get fineMask() { return fineMask; }, datum: t.datum, cell, bounds: { x0, z0, x1: x0 + (nx - 1) * cell, z1: z0 + (nz - 1) * cell } };
 }
 
-export function inside(x, z, r) {
-  let c = false;
-  for (let i = 0, j = r.length - 1; i < r.length; j = i++) {
-    const [x1, z1] = r[i], [x2, z2] = r[j];
-    if ((z1 > z) !== (z2 > z) && x < (x2 - x1) * (z - z1) / (z2 - z1) + x1) c = !c;
-  }
-  return c;
-}
+export const inside = pip;

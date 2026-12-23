@@ -3,6 +3,8 @@
 // prepare(): carves underpass cuts into the terrain. build(): merged geometry (a few materials), floors, colliders.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { pip as inRing } from './geom.js';
+import { pbr } from './materials.js';
 import { LOCK_WAYS, LOCK_STEPS } from './locks.js'; // Hartwells gate walkways + their steps: locks.js
 
 const COLORS = { conc: '#bdbab2', concDark: '#a39f97', metal: '#2e3135', wood: '#8b6b46', asphalt: '#3d3f43', ballast: '#8a857d', steel: '#454c55', path: '#b2afa8', tread: '#c9c5bc', riser: '#6a665f', soffit: '#4b4c50', wallDark: '#b9b5aa', stone: '#8e8a82', limestone: '#c9c2b0', brick: '#9a5a45' };
@@ -46,14 +48,6 @@ function segInter(p, q, r, s) {
   const t = (rx * d2z - rz * d2x) / den, u = (rx * d1z - rz * d1x) / den;
   return t >= 0 && t <= 1 && u >= 0 && u <= 1 ? { t, u } : null;
 }
-function inRing(x, z, r) {
-  let c = false;
-  for (let i = 0, j = r.length - 1; i < r.length; j = i++) {
-    const [x1, z1] = r[i], [x2, z2] = r[j];
-    if ((z1 > z) !== (z2 > z) && x < (x2 - x1) * (z - z1) / (z2 - z1) + x1) c = !c;
-  }
-  return c;
-}
 
 // ---------------------------------------------------------------- geometry buckets
 const buckets = {};
@@ -66,7 +60,9 @@ function put(key, g) {
 const _q = new THREE.Quaternion(), _v = new THREE.Vector3(), _x = new THREE.Vector3(1, 0, 0);
 function bar(key, x0, y0, z0, x1, y1, z1, t) {
   const dx = x1 - x0, dy = y1 - y0, dz = z1 - z0, L = Math.hypot(dx, dy, dz); if (L < 1e-3) return;
-  const g = new THREE.BoxGeometry(L, t, t);
+  // open-ended prism (3 sides for thin members, 4 for heavy ones): 6-8 triangles instead of a box's 12
+  const n = t > 0.14 ? 4 : 3, g = new THREE.CylinderGeometry(t * (n === 4 ? 0.7 : 0.62), t * (n === 4 ? 0.7 : 0.62), L, n, 1, true, Math.PI / n);
+  g.rotateZ(-Math.PI / 2);
   g.applyQuaternion(_q.setFromUnitVectors(_x, _v.set(dx / L, dy / L, dz / L)));
   g.translate((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
   put(key, g);
@@ -309,6 +305,7 @@ let feats = [];
 const skipped = [];
 export async function prepare(ctx) {
   plans.length = 0; extraDecks.length = 0; station.ok = false; feats = []; skipped.length = 0; flights.length = 0; flightStats.n = 0; flightStats.worst = 0;
+  if (ctx.params?.has?.('audit')) tagColliders(ctx.colliders);
   try { planStairs(ctx); } catch (e) { console.error('structures stairs', e); }
   try { planUnderpasses(ctx); } catch (e) { console.error('structures prepare', e); }
   try { planStation(ctx); } catch (e) { console.error('structures station', e); }
@@ -321,13 +318,16 @@ export async function prepare(ctx) {
   try { reconcileFlights(ctx); } catch (e) { console.error('structures flights reconcile', e); }
   try { carveFlights(ctx); } catch (e) { console.error('structures flights carve', e); }
   try { stationFinish(ctx); } catch (e) { console.error('structures station finish', e); }
-  ctx.structures = { plans, feats, skipped, flights, flightStats, fenceStats, station, bridgeReport }; // debug / other modules
+  ctx.structures = { plans, feats, skipped, flights, flightStats, fenceStats, station, bridgeReport, audit: () => audit(ctx) }; // debug / other modules
 }
 
 // Round 7 (A11): locks.js re-cuts the canal chambers and flattens the bank stair tops after every prepare; re-assert the
 // lower-only guarantee on those flights (narrow margin: never dent the lock aprons) so no grass pokes through the top treads.
 export function afterPrepare(ctx) {
   const T = ctx.terrain;
+  // round 8: later carves (stairs, paths) dented the bridge approaches filled in prepare: fill again, clear of the stairs
+  const onStairs = (x, z) => flights.some(fl => fl.pieces.some(pc => segDist([x, z], [pc.x0, pc.z0], [pc.x1, pc.z1]) < fl.w / 2 + 2.5));
+  for (const r of ctx.data.roads) BRIDGE_FILL[r.id]?.forEach((f, end) => f && fillApproach(T, underPaths(ctx.data), r, end, f[0], f[1], onStairs));
   for (const fl of flights) {
     for (const pc of fl.pieces) T.lowerBelow(pc.x0, pc.z0, pc.x1, pc.z1, fl.w + 0.3, pc.y0 - 0.15, pc.y1 - 0.15, 1.0, 'sides');
     for (const [pi, pad] of fl.pads.entries()) {
@@ -633,11 +633,32 @@ function bridgeProfile(r, type, H, surface) {
   return { pts, s, L, ys, lid, e0, e1, blend, off: OFF };
 }
 function bridgeThick(kind, type, L) { return kind === 'road' ? 1.0 : (type === 'rail' && L > 40) ? 0.6 : 0.5; }
+// Round 8: vehicle bridge approaches. The bare-earth lidar removes the bridge and leaves the abutment face in the road
+// (Bronson over Colonel By drops 5 m before its deck). Fill outward from each way end to the lidar deck height:
+// [height at the end, metres until it eases back into the terrain] per end (null = terrain already meets the deck).
+const BRIDGE_FILL = { 76421025: [[13.4, 30], [10.6, 24]], 76421407: [[10.6, 24], [13.4, 28]], 130298110: [[9.7, 10], [10.35, 10]] };
+function fillApproach(terrain, paths, r, end, Y, F, skip) {
+  const H = terrain.heightAt, b = terrain.bounds, c = terrain.cell;
+  const p = end ? r.pts[r.pts.length - 1] : r.pts[0], q = end ? r.pts[r.pts.length - 2] : r.pts[1], u = unit(q, p);
+  const flat = (r.width || 8) / 2 + 2, side = 6, far = H(p[0] + u[0] * F, p[1] + u[1] * F), R = F + flat + side;
+  // footways that pass under the bridge end (well below the deck) keep their ground: never fill them in
+  const under = (x, z) => H(x, z) < Y - 2.5 && paths.some(w => w.pts.some((q, i) => i && segDist([x, z], w.pts[i - 1], q) < 3.5));
+  const nodes = [];
+  for (let x = b.x0 + Math.floor((p[0] - R - b.x0) / c) * c; x <= p[0] + R; x += c) for (let z = b.z0 + Math.floor((p[1] - R - b.z0) / c) * c; z <= p[1] + R; z += c) {
+    const a = (x - p[0]) * u[0] + (z - p[1]) * u[1], v = Math.abs((x - p[0]) * u[1] - (z - p[1]) * u[0]);
+    if (a < -3 || a > F || v > flat + side || skip?.(x, z) || under(x, z)) continue;
+    const t = Y + (far - Y) * clamp(a / F, 0, 1), k = clamp((flat + side - v) / side, 0, 1), h = H(x, z);
+    if (t > h) nodes.push([x, z, h + (t - h) * k]);
+  }
+  for (const [x, z, y] of nodes) terrain.flatten([[x - 0.5, z - 0.5], [x + 0.5, z - 0.5], [x + 0.5, z + 0.5], [x - 0.5, z + 0.5]], y);
+}
+const underPaths = data => data.roads.filter(r => (r.kind === 'footway' || r.kind === 'path' || r.kind === 'cycleway') && !r.bridge && !r.tunnel && !r.campusTunnel);
 function prepareBridges(ctx) {
   const { data, terrain } = ctx, H = terrain.heightAt;
   bridgeReport.length = 0;
   const ways = [...data.roads.filter(r => r.bridge && !r.kind.startsWith('waterway_') && r.kind !== 'steps' && !r.campusTunnel && r.pts.length >= 2).map(r => [r, 'road']),
     ...data.rail.filter(r => r.bridge && r.pts.length >= 2).map(r => [r, 'rail'])];
+  for (const [r, type] of ways) if (type === 'road') BRIDGE_FILL[r.id]?.forEach((f, end) => f && fillApproach(terrain, underPaths(data), r, end, f[0], f[1]));
   for (const [r, type] of ways) {
     if (KEEP_BRIDGES.has(r.id) || LOCK_WAYS.has(r.id)) continue;
     const ov = BRIDGE_OVERRIDE[r.id];
@@ -677,8 +698,22 @@ export function build(ctx) {
 
   plans.forEach((p, i) => guard('underpass ' + i, () => underpass(p)));
   guard('station underpass', stationBuild);
-  data.roads.forEach((r, i) => {
-    if (r.bridge && !r.kind.startsWith('waterway_') && r.kind !== 'steps' && !r.campusTunnel && r.pts.length >= 2) guard('bridge ' + i, () => bridge(r, 'road'));
+  const carBridges = data.roads.filter(r => r.bridge && CAR.has(r.kind) && r.pts.length >= 2);
+  const onRoadDeck = r => !CAR.has(r.kind) && dens(r.pts, 2).every(q => carBridges.some(c => c.pts.some((a, i) => i && segDist(q, c.pts[i - 1], a) < (c.width || 6) / 2 + 0.3)));
+  const sidewalks = [];
+  [...data.roads.entries()].sort((a, b) => CAR.has(b[1].kind) - CAR.has(a[1].kind)).forEach(([i, r]) => {
+    if (r.bridge && !r.kind.startsWith('waterway_') && r.kind !== 'steps' && !r.campusTunnel && r.pts.length >= 2) {
+      if (onRoadDeck(r)) sidewalks.push(r); else guard('bridge ' + i, () => bridge(r, 'road'));
+    }
+  });
+  for (const r of sidewalks) guard('sidewalk ' + r.id, () => { // painted pale strip, flush with the road deck
+    const pts = dens(r.pts, 2), L = offsetLine(pts, 0.9), R = offsetLine(pts, -0.9), pos = [];
+    const P = q => { let y = -1e9; for (const f of ctx.floors) if (f.kind === 'bridge' && inRing(q[0], q[1], f.ring)) y = Math.max(y, f.heightAt(q[0], q[1])); return y < -1e8 ? null : [q[0], y + 0.012, q[1]]; };
+    for (let i = 0; i + 1 < pts.length; i++) {
+      const a = P(L[i]), b = P(L[i + 1]), c = P(R[i + 1]), d = P(R[i]);
+      if (a && b && c && d) pos.push(...a, ...b, ...c, ...a, ...c, ...d);
+    }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.computeVertexNormals(); put('path', g);
   });
   data.rail.forEach((r, i) => { if (r.bridge && r.pts.length >= 2) guard('rail bridge ' + i, () => bridge(r, 'rail')); });
   guard('mm_bridge', mmBridges);
@@ -688,45 +723,53 @@ export function build(ctx) {
   guard('slope walls', slopeWalls);
   flights.forEach((fl, i) => guard('flight ' + i, () => flightBuild(fl))); // after the features: snapTop() looks for their plaza floors
 
-  // ---- merge + add
-  const mats = {
-    conc: new THREE.MeshStandardMaterial({ color: COLORS.conc, roughness: 0.92, side: THREE.DoubleSide }),
-    concDark: new THREE.MeshStandardMaterial({ color: COLORS.concDark, roughness: 0.95, side: THREE.DoubleSide }),
-    path: new THREE.MeshStandardMaterial({ color: COLORS.path, roughness: 0.95, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
-    metal: new THREE.MeshStandardMaterial({ color: COLORS.metal, roughness: 0.55, metalness: 0.5, side: THREE.DoubleSide }),
-    steel: new THREE.MeshStandardMaterial({ color: COLORS.steel, roughness: 0.6, metalness: 0.4, side: THREE.DoubleSide }),
-    wood: new THREE.MeshStandardMaterial({ color: COLORS.wood, roughness: 0.9, side: THREE.DoubleSide }),
-    asphalt: new THREE.MeshStandardMaterial({ color: COLORS.asphalt, roughness: 0.95, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }),
-    ballast: new THREE.MeshStandardMaterial({ color: COLORS.ballast, roughness: 1, side: THREE.DoubleSide }),
-    riser: new THREE.MeshStandardMaterial({ color: COLORS.riser, roughness: 0.95, side: THREE.DoubleSide }),
-    nosing: new THREE.MeshStandardMaterial({ color: '#e4e1d8', roughness: 0.9, side: THREE.DoubleSide }),
-    rail: new THREE.MeshStandardMaterial({ color: 0x0c0d0f, roughness: 0.5, metalness: 0.35, side: THREE.DoubleSide }),
-    tread: new THREE.MeshStandardMaterial({ color: COLORS.tread, roughness: 0.9, side: THREE.DoubleSide }),
-    soffit: new THREE.MeshStandardMaterial({ color: COLORS.soffit, roughness: 1, side: THREE.DoubleSide }),
-    wallDark: new THREE.MeshStandardMaterial({ color: COLORS.wallDark, roughness: 0.95, side: THREE.DoubleSide }),
-    limestone: new THREE.MeshStandardMaterial({ color: COLORS.limestone, roughness: 0.9, side: THREE.DoubleSide }),
-    brick: new THREE.MeshStandardMaterial({ color: COLORS.brick, roughness: 0.95, side: THREE.DoubleSide }),
-    stone: new THREE.MeshStandardMaterial({ color: COLORS.stone, roughness: 0.95, side: THREE.DoubleSide }),
-    black: new THREE.MeshBasicMaterial({ color: 0x08080a, side: THREE.DoubleSide }),
-    wallBack: new THREE.MeshStandardMaterial({ color: 0x7f7f7c, roughness: 0.95, side: THREE.DoubleSide }),
-    tunnel: new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide }),
-    tunnel_joint: new THREE.MeshBasicMaterial({ color: 0x0c0c0e, side: THREE.DoubleSide }),
-    mesh: new THREE.MeshStandardMaterial({ color: 0x70767c, roughness: 0.6, metalness: 0.5, transparent: true, opacity: 0.38, side: THREE.DoubleSide, depthWrite: false }),
+  // ---- merge + add (round 8): a few materials; each bucket's colour is baked into vertex colours so look-alikes share one mesh
+  const std = (o) => new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, ...o });
+  const flat = (o) => new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide, ...o });
+  const concrete = std(pbr('concrete', { roughness: 0.93 }));
+  const asphalt = std({ ...pbr('asphalt', { roughness: 0.95 }), polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
+  asphalt.color.setRGB(1 / 0.078, 1 / 0.078, 1 / 0.082); // the tile's mean: texture = detail only, vertex colour = ground.js road colour
+  const mats = { concrete, asphalt, steel: std({ roughness: 0.42, metalness: 0.65 }), wood: std({ roughness: 0.9 }), dark: flat(),
+    mesh: std({ roughness: 0.6, metalness: 0.5, transparent: true, opacity: 0.38, depthWrite: false }) };
+  const BUCKET = { // bucket -> [material, colour]
+    conc: ['concrete', COLORS.conc], concDark: ['concrete', COLORS.concDark], wallDark: ['concrete', COLORS.wallDark], wallBack: ['concrete', '#8a8a86'],
+    riser: ['concrete', COLORS.riser], tread: ['concrete', COLORS.tread], nosing: ['concrete', '#e4e1d8'], limestone: ['concrete', COLORS.limestone],
+    stone: ['concrete', COLORS.stone], brick: ['concrete', COLORS.brick], soffit: ['concrete', COLORS.soffit], path: ['concrete', COLORS.path],
+    asphalt: ['asphalt', '#5c5e62'], ballast: ['asphalt', COLORS.ballast], metal: ['steel', COLORS.metal], steel: ['steel', '#56616d'], rail: ['steel', '#0c0d0f'],
+    wood: ['wood', COLORS.wood], black: ['dark', '#08080a'], tunnel: ['dark', null], tunnel_joint: ['dark', '#0c0c0e'], mesh: ['mesh', '#70767c'],
   };
+  const groups = {};
+  for (const k in buckets) {
+    const [mk, colour] = BUCKET[k] || ['concrete', COLORS.conc], c = colour && new THREE.Color(colour);
+    for (const g of buckets[k]) {
+      const n = g.attributes.position.count;
+      if (c) { const a = new Float32Array(n * 3); for (let i = 0; i < n; i++) c.toArray(a, i * 3); g.setAttribute('color', new THREE.BufferAttribute(a, 3)); }
+      if (mk === 'dark') g.deleteAttribute('normal');
+      else { // metre UVs from the dominant normal axis (textures repeat every few metres)
+        const p = g.attributes.position, nm = g.attributes.normal, uv = new Float32Array(n * 2);
+        for (let i = 0; i < n; i++) {
+          const ax = Math.abs(nm.getX(i)), ay = Math.abs(nm.getY(i)), az = Math.abs(nm.getZ(i));
+          uv[i * 2] = ay >= ax && ay >= az ? p.getX(i) : ax > az ? p.getZ(i) : p.getX(i);
+          uv[i * 2 + 1] = ay >= ax && ay >= az ? p.getZ(i) : p.getY(i);
+        }
+        g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+      }
+      (groups[mk] ||= []).push(g);
+    }
+  }
   if (brickGeos.length) {
-    const g = mergeGeometries(brickGeos.map(x => x.toNonIndexed ? (x.index ? x.toNonIndexed() : x) : x), false);
-    if (g) { const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ map: brickTexture(), roughness: 0.95, side: THREE.DoubleSide })); m.name = 'structures-brick'; m.frustumCulled = false; m.receiveShadow = true; scene.add(m); }
+    const g = mergeGeometries(brickGeos.map(x => x.index ? x.toNonIndexed() : x), false);
+    if (g) { const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ map: brickTexture(), roughness: 0.95, side: THREE.DoubleSide })); m.name = 'structures-brickwall'; m.receiveShadow = true; scene.add(m); }
     brickGeos.forEach(x => x.dispose());
   }
-  for (const k in buckets) {
-    const g = mergeGeometries(buckets[k], false);
-    if (!g) continue;
-    const m = new THREE.Mesh(g, mats[k]);
+  for (const k in groups) {
+    const g = mergeGeometries(groups[k], false);
+    if (!g) { console.error('structures: could not merge ' + k); continue; }
+    const m = new THREE.Mesh(g, mats[k]); // chunk.js tiles these after build
     m.name = 'structures-' + k;
-    m.castShadow = k !== 'mesh' && k !== 'path'; m.receiveShadow = k !== 'mesh';
-    m.frustumCulled = false;
+    m.castShadow = k === 'concrete' || k === 'steel' || k === 'wood'; m.receiveShadow = k !== 'mesh';
     scene.add(m);
-    buckets[k].forEach(x => x.dispose());
+    groups[k].forEach(x => x.dispose());
   }
 
   // ============================================================ stairs (round 4: embedded flights)
@@ -778,7 +821,10 @@ export function build(ctx) {
         for (let i = 0; i < ns; i++) {
           const u0 = ls * i / ns, u1 = ls * (i + 1) / ns, yt = ys(i + 1);
           prof('tread', [[u0 - 0.035, yt], [u1, yt], [u1, yt + 0.05], [u0 - 0.035, yt + 0.05]], w + 0.02, 0, x0, z0, phi);
-          prof('nosing', [[u0 - 0.035, yt + 0.05], [u0 + 0.06, yt + 0.05], [u0 + 0.06, yt + 0.064], [u0 - 0.035, yt + 0.064]], w + 0.02, 0, x0, z0, phi);
+          { const hn = w / 2 + 0.01, P = (u, o, y) => [x0 + dx * u + sx * o, y, z0 + dz * u + sz * o], a = u0 - 0.037, b = u0 + 0.06, y = yt + 0.056; // nosing: top stripe + front lip
+            const g = new THREE.BufferGeometry();
+            g.setAttribute('position', new THREE.Float32BufferAttribute([...P(a, -hn, y), ...P(a, hn, y), ...P(b, hn, y), ...P(a, -hn, y), ...P(b, hn, y), ...P(b, -hn, y), ...P(a, -hn, y - 0.04), ...P(a, hn, y - 0.04), ...P(a, hn, y), ...P(a, -hn, y - 0.04), ...P(a, hn, y), ...P(a, -hn, y)], 3));
+            g.computeVertexNormals(); put('nosing', g); }
         }
       }
       // cheek / retaining walls (0.24 thick, pale cap): top = max(pitch + 0.32, ground beside + 0.06), bottom below both
@@ -1015,6 +1061,90 @@ export function build(ctx) {
     ctx.floors.push({ ring, kind: 'bridge', heightAt: (x, z) => y0 + (y1 - y0) * clamp(((x - x0) * ux + (z - z0) * uz) / L, 0, 1) + 0.05 });
   }
 
+  // ============================================================ vehicle bridge decks (round 8)
+  // One continuous mitred ribbon (no wedge holes at bends). Floor height = deck + 0.025; over the last END_BLEND metres it
+  // eases into terrain + 0.025 (the road surface ground.js draws) so cars cross both ends without a step.
+  function roadDeck(r, ctrl, cys, w, thick) {
+    const END_BLEND = 12, pts = dens(ctrl, 2), cs = cum(ctrl), s = cum(pts), L = s[s.length - 1];
+    let j = 0;
+    const base = s.map(d => { while (j < cs.length - 2 && cs[j + 1] < d) j++; return cys[j] + (cys[j + 1] - cys[j]) * clamp((d - cs[j]) / ((cs[j + 1] - cs[j]) || 1), 0, 1) + 0.025; });
+    const joins = (p) => data.roads.some(o => o !== r && o.bridge && CAR.has(o.kind) && o.pts.some(q => dist(p, q) < 0.5));
+    const free0 = !joins(r.pts[0]), free1 = !joins(r.pts[r.pts.length - 1]);
+    const endLine = (i, j) => { // terrain across the deck end through pts[i], at the lateral position of (x,z)
+      const t = unit(pts[i], pts[j]), n = [-t[1], t[0]];
+      const mid = H(pts[i][0], pts[i][1]); // kept within 15 cm of the centre height: the deck never twists
+      return (x, z) => { const o = clamp((x - pts[i][0]) * n[0] + (z - pts[i][1]) * n[1], -w / 2, w / 2); return clamp(H(pts[i][0] + n[0] * o, pts[i][1] + n[1] * o), mid - 0.15, mid + 0.15) + 0.025; };
+    };
+    const end0 = endLine(0, 1), end1 = endLine(pts.length - 1, pts.length - 2);
+    const height = (x, z, d, y) => {
+      const k0 = free0 ? 1 - d / END_BLEND : 0, k1 = free1 ? 1 - (L - d) / END_BLEND : 0, k = Math.max(k0, k1);
+      return k > 0 ? y + clamp(k, 0, 1) * ((k0 > k1 ? end0 : end1)(x, z) - y) : y;
+    };
+    const dirs = pts.slice(1).map((q, i) => unit(pts[i], q));
+    const mit = pts.map((_, i) => { // mitre vector: p + m * offset keeps both neighbouring segments offset wide
+      const a = dirs[Math.max(0, i - 1)], b = dirs[Math.min(dirs.length - 1, i)];
+      const k = Math.max(0.5, 1 + a[0] * b[0] + a[1] * b[1]);
+      return [-(a[1] + b[1]) / k, (a[0] + b[0]) / k];
+    });
+    const twins = []; // centreline segments of the other vehicle bridges (deck ends included)
+    for (const o of data.roads) if (o !== r && o.bridge && CAR.has(o.kind)) {
+      const n = o.pts.length, u = unit(o.pts[1], o.pts[0]), v = unit(o.pts[n - 2], o.pts[n - 1]);
+      const q = [[o.pts[0][0] + u[0] * 2.5, o.pts[0][1] + u[1] * 2.5], ...o.pts, [o.pts[n - 1][0] + v[0] * 2.5, o.pts[n - 1][1] + v[1] * 2.5]];
+      for (let i = 0; i < q.length - 1; i++) twins.push([q[i], q[i + 1]]);
+    }
+    // twin carriageways (Bronson, Riverside) overlap: clip each deck at the midline so floors, slabs and parapets don't
+    // reach into the other one's lanes
+    const limit = [-1, 1].map(sg => pts.map((p, i) => {
+      let lo = 0, hi = w / 2;
+      const own = (m) => twins.every(([a, b]) => segDist([p[0] + mit[i][0] * sg * m, p[1] + mit[i][1] * sg * m], a, b) >= m - 0.1);
+      if (own(hi)) return hi;
+      for (let k = 0; k < 12; k++) { const m = (lo + hi) / 2; if (own(m)) lo = m; else hi = m; }
+      return lo;
+    }));
+    const side = (i, sg) => limit[sg < 0 ? 0 : 1][i];
+    const at = (i, o) => { const m = side(i, o < 0 ? -1 : 1), c = clamp(o, -m, m); return [pts[i][0] + mit[i][0] * c, pts[i][1] + mit[i][1] * c]; };
+    const V = (i, o, dy) => { const q = at(i, o); return [q[0], height(q[0], q[1], s[i], base[i]) + dy, q[1]]; };
+    const conc = [], asph = [];
+    const quad = (out, a, b, c, d) => out.push(...a, ...b, ...c, ...a, ...c, ...d);
+    const hw = w / 2, ha = hw - 0.25, hf = hw - 0.05;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const k = i + 1;
+      quad(conc, V(i, hw, -0.03), V(k, hw, -0.03), V(k, -hw, -0.03), V(i, -hw, -0.03));
+      quad(conc, V(i, -hw, -thick), V(k, -hw, -thick), V(k, hw, -thick), V(i, hw, -thick));
+      for (const sg of [-1, 1]) quad(conc, V(i, sg * hw, -thick), V(k, sg * hw, -thick), V(k, sg * hw, -0.03), V(i, sg * hw, -0.03));
+      for (const [o0, o1] of [[-ha, 0], [0, ha]]) quad(asph, V(i, o0, 0), V(i, o1, 0), V(k, o1, 0), V(k, o0, 0));
+      // floor: height follows the two mitre lines, so it is continuous from quad to quad
+      const A = pts[i], B = pts[k], u = dirs[i];
+      const na = [mit[i][1], -mit[i][0]], nb = [mit[k][1], -mit[k][0]];
+      const sa = na[0] * u[0] + na[1] * u[1] < 0 ? -1 : 1, sb = nb[0] * u[0] + nb[1] * u[1] < 0 ? -1 : 1;
+      const la = Math.hypot(...na) || 1, lb = Math.hypot(...nb) || 1, ya = base[i], yb = base[k], da = s[i], db = s[k];
+      ctx.floors.push({ ring: [at(i, hf), at(k, hf), at(k, -hf), at(i, -hf)], kind: 'bridge', heightAt: (x, z) => {
+        const p = Math.max(0, ((x - A[0]) * na[0] + (z - A[1]) * na[1]) * sa / la), q = Math.max(0, ((B[0] - x) * nb[0] + (B[1] - z) * nb[1]) * sb / lb);
+        const t = p + q > 0 ? p / (p + q) : 0;
+        return height(x, z, da + (db - da) * t, ya + (yb - ya) * t);
+      } });
+    }
+    for (const [key, pos] of [['conc', conc], ['asphalt', asph]]) {
+      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.computeVertexNormals(); put(key, g);
+    }
+    for (const sg of [-1, 1]) { // parapets + the only colliders: along the deck edges, never across the carriageway
+      const line = pts.map((_, i) => at(i, sg * (hw - 0.15))), yf = line.map((q, i) => height(q[0], q[1], s[i], base[i]));
+      // no parapet where this side was clipped against a twin carriageway
+      let run = [];
+      const flush = () => {
+        if (run.length > 1) {
+          const l = run.map(i => line[i]), y = run.map(i => yf[i]);
+          strip('conc', l, y.map(v => v - 0.15), y.map(v => v + 0.82), 0.14);
+          strip('nosing', l, y.map(v => v + 0.82), y.map(v => v + 0.92), 0.19);
+          polyColliders(colliders, l, y.map(v => v - 0.15), y.map(v => v + 1.2), 0.15);
+        }
+        run = [];
+      };
+      line.forEach((q, i) => { if (side(i, sg) < hw - 0.3) flush(); else run.push(i); });
+      flush();
+    }
+  }
+
   // ============================================================ bridges (road / foot / rail)
   // Round 6: lidar-fitted deck + edge girders + abutments + piers. The Campus Ave bridge keeps bridgeKeep (unchanged).
   function bridge(r, type) {
@@ -1023,8 +1153,9 @@ export function build(ctx) {
     const P = bridgeProfile(r, type, H, ctx.surface), { pts, s, ys, L } = P, { kind, w } = bridgeDims(r, type);
     if (L < 3) return;
     const truss = type === 'rail' && L > 40, thick = bridgeThick(kind, type, L);
-    for (let i = 0; i < pts.length - 1; i++) {
-      deckPiece({ x0: pts[i][0], z0: pts[i][1], x1: pts[i + 1][0], z1: pts[i + 1][1], y0: ys[i], y1: ys[i + 1], w, th: thick, kind, parapet: truss ? 'none' : kind === 'road' || kind === 'rail' ? 'solid' : 'rail' });
+    if (kind === 'road') roadDeck(r, pts, ys, w, thick);
+    else for (let i = 0; i < pts.length - 1; i++) {
+      deckPiece({ x0: pts[i][0], z0: pts[i][1], x1: pts[i + 1][0], z1: pts[i + 1][1], y0: ys[i], y1: ys[i + 1], w, th: thick, kind, parapet: truss ? 'none' : kind === 'rail' ? 'solid' : 'rail' });
     }
     // edge girders: a darker beam under each deck edge, deeper than the slab
     const gd = kind === 'road' ? 0.8 : kind === 'rail' ? 0.7 : 0.5;
@@ -1073,8 +1204,9 @@ export function build(ctx) {
     const ys = pts.map((q, i) => Math.max(hA + (hB - hA) * s[i] / total, H(q[0], q[1]) + 0.05));
     const truss = type === 'rail' && total > 40;
     const thick = kind === 'road' ? 1.0 : truss ? 0.6 : 0.5;
-    for (let i = 0; i < pts.length - 1; i++) {
-      deckPiece({ x0: pts[i][0], z0: pts[i][1], x1: pts[i + 1][0], z1: pts[i + 1][1], y0: ys[i], y1: ys[i + 1], w, th: thick, kind, parapet: truss ? 'none' : kind === 'road' || kind === 'rail' ? 'solid' : 'rail' });
+    if (kind === 'road') roadDeck(r, pts, ys, w, thick);
+    else for (let i = 0; i < pts.length - 1; i++) {
+      deckPiece({ x0: pts[i][0], z0: pts[i][1], x1: pts[i + 1][0], z1: pts[i + 1][1], y0: ys[i], y1: ys[i + 1], w, th: thick, kind, parapet: truss ? 'none' : kind === 'rail' ? 'solid' : 'rail' });
     }
     // piers
     const step = kind === 'path' || kind === 'wood' ? 18 : 24;
@@ -1338,8 +1470,10 @@ export function build(ctx) {
       const P = pts[i], Q = pts[i + 1], L = S[i + 1] - S[i]; if (L < 1e-3) continue;
       const fx = (Q[0] - P[0]) / L, fz = (Q[1] - P[1]) / L;
       const x0 = Math.min(P[0], Q[0]) - 12, x1 = Math.max(P[0], Q[0]) + 12, z0 = Math.min(P[1], Q[1]) - 12, z1 = Math.max(P[1], Q[1]) + 12;
-      for (const [a, b2, hw, plan] of keepOut) {
-        if (Math.max(a[0], b2[0]) < x0 || Math.min(a[0], b2[0]) > x1 || Math.max(a[1], b2[1]) < z0 || Math.min(a[1], b2[1]) > z1) continue;
+      for (const ko of keepOut) {
+        const kb = ko.bb ||= [Math.min(ko[0][0], ko[1][0]), Math.max(ko[0][0], ko[1][0]), Math.min(ko[0][1], ko[1][1]), Math.max(ko[0][1], ko[1][1])];
+        if (kb[1] < x0 || kb[0] > x1 || kb[3] < z0 || kb[2] > z1) continue;
+        const [a, b2, hw, plan] = ko;
         const h = segInter(P, Q, a, b2); if (!h) continue;
         const X = [P[0] + (Q[0] - P[0]) * h.t, P[1] + (Q[1] - P[1]) * h.t];
         if (plan && deckAt(X[0], X[1]) !== null) continue; // fence runs over the deck: no gap
@@ -1411,4 +1545,83 @@ function quadRampTop(H, pts) {
   const a = pts[pts.length - 2], b = pts[pts.length - 1], L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
   const ys = [1, 2, 3, 4].map(k => H(b[0] + (b[0] - a[0]) / L * k, b[1] + (b[1] - a[1]) / L * k));
   return ys.sort((p, q) => p - q)[1]; // robust: second lowest of 4 samples
+}
+
+// ---------------------------------------------------------------- round 8: drivability audit (console: __campus.structures.audit())
+// steps: height jumps > 5 cm per 0.25 m on every vehicle road (centre and +-1.5 m), following the feet like a car does.
+// blocks: colliders within 1 m of a vehicle road centreline. gaps: bridge deck edges a car could leave. (?audit tags collider owners.)
+function tagColliders(colliders) {
+  for (const fn of ['addPolygon', 'addCircle']) {
+    const orig = colliders[fn].bind(colliders), list = fn === 'addPolygon' ? colliders.polys : colliders.circles;
+    colliders[fn] = (...a) => {
+      const n = list.length, r = orig(...a), who = (new Error().stack.split('\n')[2] || '').match(/\/src\/([\w/-]+)\.js/);
+      for (let i = n; i < list.length; i++) list[i].owner = who ? who[1] : '?';
+      return r;
+    };
+  }
+}
+function audit(ctx) {
+  const { data, colliders, terrain } = ctx, H = terrain.heightAt, t0 = performance.now();
+  // same rule as player.js ground.groundAt (highest floor <= feet + 0.45, else terrain), with a grid so the scan is fast
+  const fg = new Map();
+  for (const f of ctx.floors) {
+    const xs = f.ring.map(q => q[0]), zs = f.ring.map(q => q[1]);
+    for (let i = Math.floor(Math.min(...xs) / 8); i <= Math.floor(Math.max(...xs) / 8); i++) for (let j = Math.floor(Math.min(...zs) / 8); j <= Math.floor(Math.max(...zs) / 8); j++) { const k = i * 100003 + j; (fg.get(k) || fg.set(k, []).get(k)).push(f); }
+  }
+  const G = (x, z, feet) => {
+    let g = H(x, z);
+    for (const f of fg.get(Math.floor(x / 8) * 100003 + Math.floor(z / 8)) || []) { if (!inRing(x, z, f.ring)) continue; const h = f.heightAt(x, z); if (h > g && h <= feet + 0.45) g = h; }
+    return g;
+  };
+  const cars = data.roads.filter(r => CAR.has(r.kind) && !r.tunnel && !r.campusTunnel && r.pts.length > 1);
+  const bridges = cars.filter(r => r.bridge);
+  const onDeckNode = p => bridges.some(b => b.pts.some(q => dist(p, q) < 0.3));
+  const ends = bridges.flatMap(b => [b.pts[0], b.pts[b.pts.length - 1]]);
+  const nearBridge = q => { let best = null, bd = 22; for (const b of bridges) for (let i = 0; i < b.pts.length - 1; i++) { const d = segDist(q, b.pts[i], b.pts[i + 1]); if (d < bd) { bd = d; best = b.id; } } return best; };
+  const CELL = 20, grid = new Map();
+  const add = (x0, x1, z0, z1, o) => { for (let i = Math.floor(x0 / CELL); i <= Math.floor(x1 / CELL); i++) for (let j = Math.floor(z0 / CELL); j <= Math.floor(z1 / CELL); j++) { const k = i + ':' + j; (grid.get(k) || grid.set(k, []).get(k)).push(o); } };
+  for (const p of colliders.polys) { const xs = p.ring.map(q => q[0]), zs = p.ring.map(q => q[1]); add(Math.min(...xs) - 1.5, Math.max(...xs) + 1.5, Math.min(...zs) - 1.5, Math.max(...zs) + 1.5, p); }
+  for (const c of colliders.circles) add(c.x - c.r - 1.5, c.x + c.r + 1.5, c.z - c.r - 1.5, c.z + c.r + 1.5, c);
+  const hits = (x, z, y, R) => (grid.get(Math.floor(x / CELL) + ':' + Math.floor(z / CELL)) || []).filter(o => {
+    if (o.minY > y + 1.7 || o.maxY < y + 0.3) return false;
+    if (!o.ring) return Math.hypot(x - o.x, z - o.z) < o.r + R;
+    if (inRing(x, z, o.ring)) return true;
+    for (let i = 0, j = o.ring.length - 1; i < o.ring.length; j = i++) if (segDist([x, z], o.ring[j], o.ring[i]) < R) return true;
+    return false;
+  });
+  const steps = [], blocks = new Map(), gaps = [];
+  for (const r of cars) {
+    const d = dens(r.pts, 0.25), n = normals(d), s = cum(d);
+    for (const off of [0, -1.5, 1.5]) {
+      let y = null, prev = null;
+      for (let i = 0; i < d.length; i++) {
+        const x = d[i][0] + n[i][0] * off, z = d[i][1] + n[i][1] * off;
+        const g = G(x, z, y === null ? (r.bridge || onDeckNode(r.pts[0]) ? 1e9 : H(x, z) + 0.45) : y);
+        if (prev !== null && Math.abs(g - y) > 0.05) steps.push({ x: +x.toFixed(1), z: +z.toFixed(1), dy: +(g - y).toFixed(2), id: r.id, road: r.name || r.kind, off, bridge: !!r.bridge, near: nearBridge([x, z]), deck: g > H(x, z) + 0.001 || y > H(prev[0], prev[1]) + 0.001 });
+        y = g; prev = [x, z];
+        if (off === 0 && i % 2 === 0) for (const o of hits(x, z, g, 1.0)) {
+          const k = (o.owner || (o.ring ? 'poly' : 'circle')) + '|' + r.id;
+          const e = blocks.get(k) || blocks.set(k, { owner: o.owner || (o.ring ? 'poly' : 'circle'), id: r.id, road: r.name || r.kind, n: 0, at: [+x.toFixed(1), +z.toFixed(1)], y: +g.toFixed(1), c: [+o.minY?.toFixed(1), +o.maxY?.toFixed(1)] }).get(k);
+          e.n++;
+        }
+      }
+    }
+    if (!r.bridge) continue;
+    // edges: march sideways from the centreline; a collider must stop a car before it leaves the deck
+    const hw = ((r.width || 6) + 0.8) / 2;
+    let y = null;
+    for (let i = 0; i < d.length; i++) {
+      y = G(d[i][0], d[i][1], y === null ? 1e9 : y);
+      if (i % 4 || s[i] < 1 || s[s.length - 1] - s[i] < 1 || y - H(d[i][0], d[i][1]) < 0.6) continue;
+      for (const sg of [-1, 1]) {
+        let stop = false;
+        for (let o = 0; o <= hw + 0.6 && !stop; o += 0.25) {
+          const x = d[i][0] + n[i][0] * o * sg, z = d[i][1] + n[i][1] * o * sg;
+          if (hits(x, z, y, 0.35).length || G(x, z, y) > y - 0.3 && o > hw) stop = true;
+        }
+        if (!stop) gaps.push({ id: r.id, x: +d[i][0].toFixed(1), z: +d[i][1].toFixed(1), side: sg });
+      }
+    }
+  }
+  return { ms: Math.round(performance.now() - t0), ways: cars.length, bridgeWays: bridges.length, floors: ctx.floors.length, steps, blocks: [...blocks.values()], gaps };
 }

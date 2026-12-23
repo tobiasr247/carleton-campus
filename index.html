@@ -3,12 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Carleton Campus</title>
+<title>Campus Drive</title>
+<meta name="description" content="Walk, drive and ride around a fan-made 3D Carleton campus in Ottawa, in your browser.">
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #9cc3e0; font-family: system-ui, sans-serif; }
   #app { position: fixed; inset: 0; }
   #app canvas { display: block; width: 100%; height: 100%; }
-  #loading { position: fixed; inset: 0; display: grid; place-items: center; background: #c8102e; color: #fff; z-index: 50; }
+  #loading { position: fixed; inset: 0; display: grid; place-items: center; background: #17171a; color: #fff; z-index: 50; }
   #loading h1 { font-size: 40px; margin: 0 0 8px; letter-spacing: -0.5px; }
   #loading p { margin: 0; opacity: .85; }
   #credit { position: fixed; left: 50%; bottom: 4px; transform: translateX(-50%); z-index: 40; font-size: 10px; line-height: 1.25; color: #fff; opacity: .75; text-shadow: 0 1px 2px #000; width: max-content; max-width: max(240px, calc(100vw - 560px)); text-align: center; pointer-events: auto; }
@@ -23,7 +24,7 @@
 </script>
 </head>
 <body>
-<div id="loading"><div><h1>Carleton Campus</h1><p id="loadmsg">Loading campus…</p></div></div>
+<div id="loading"><div><h1>Campus Drive</h1><p id="loadmsg">Loading campus…</p></div></div>
 <div id="app"></div>
 <div id="ui"></div>
 <div id="errors"></div>
