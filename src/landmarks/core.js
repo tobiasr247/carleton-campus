@@ -4,6 +4,7 @@
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { pip } from '../geom.js';
 import { pbr } from '../materials.js';
+import { prepareQuad, afterPrepareQuad, buildQuadLevels, surfaceAt, onRaised, quadXZ, LIBRARY_FLOOR, DUNTON_DOOR } from './quad.js'; // round 9: rim, stairs, plazas
 
 export const claims = ['dunton', 'library'];
 
@@ -156,86 +157,19 @@ function libFront(ring) {
   const dist = (x, z) => (x - c[0]) * n[0] + (z - c[1]) * n[1];
   return { e, W, D, c, n, zd, P2, rect, dist };
 }
-// entrance geometry: landing at the library floor, ~5 steps + a ramp down to the plaza level
-function libPlan(f, lb, plazaY) {
-  const rise = Math.max(0.4, lb - plazaY), N = Math.max(3, Math.ceil(rise / 0.17)), n = N - 1, riser = rise / N;
-  const o0 = f.D + 2.5, oS = o0 + n * 0.3;
-  return { lb, plazaY, rise, N, n, riser, o0, oS };
-}
-
-// North-west plaza edge (lidar: plaza E ~20.4 drops ~3.4 m to the quad lawn L ~17.0 along a straight line s = sE of the
-// library-front frame). Layout shared by prepare (terrain) and build (stone): broad steps + a two-leg switchback ramp.
-function nwLayout(f, nw) {
-  const { E, L, sE, oHi } = nw, TREAD = 0.3, LAND = 1.4, MAXR = 0.17;
-  const N = Math.max(2, Math.ceil((E - L) / MAXR)), riser = (E - L) / N, k = Math.ceil(N / 12), nf = Math.round(N / k);
-  const oS0 = 1.0, oS1 = 6.0;                       // broad steps (library-side cheek at oS0, ramp-side cheek at oS1)
-  const segs = []; let cur = sE, idx = 0;            // treads / landings walking outward (-s); y = top of each
-  for (let fl = 0; fl < k; fl++) {
-    const cnt = fl === k - 1 ? N - idx : nf;
-    for (let j = 1; j <= cnt; j++) {
-      idx++;
-      if (idx === N) break;                         // the last riser lands on the lawn
-      const last = j === cnt && fl < k - 1;         // end of a flight: a landing instead of a tread
-      const dep = last ? LAND : TREAD;
-      segs.push({ s0: cur - dep, s1: cur, y: nw.E - idx * riser, landing: last });
-      cur -= dep;
-    }
-  }
-  const sEnd = cur;
-  // Straight railed ramp beside the steps, running out over the lawn (Dunton's footprint closes the lawn at o ~ 14.6)
-  const oE = 14.4, oR0 = 8.0, oR1 = 10.4, sR = sE - 30.5, sRt = sE - 0.5;
-  const yR = (sv) => L + (Math.max(sR, Math.min(sRt, sv)) - sR) / (sRt - sR) * (E - L);
-  return { N, riser, k, segs, sEnd, oS0, oS1, oE, oR0, oR1, sR, sRt, yR, base: L - 0.5 };
-}
-
 export function prepare(ctx) {
   const { terrain, data } = ctx;
   const dun = data.buildings.find((b) => b.style === 'dunton');
   const lib = data.buildings.find((b) => b.style === 'library');
-  const dL = dun ? dunLayout(dun) : null;
-  let dLvl = 0;
-  if (lib) {
-    // The quad lawn keeps the real 1 m lidar relief (it is NOT flattened). Only the paved library plaza is level: E = median
-    // lidar height over the plaza, nudged up so the broad stair always has >= 0.3 m of rise to the lawn at its foot (Q).
-    const f = libFront(lib.outer), Opl = f.D + 20.5;
-    const med = (a) => a.sort((p, q) => p - q)[a.length >> 1];
-    const at = (s0, o0) => { const [x, z] = f.P2(s0, o0); return terrain.heightAt(x, z); };
-    const plaza = [], foot = [], edge = [];
-    for (let s0 = -12; s0 <= 12; s0 += 2) for (let o0 = 3; o0 <= Opl - 1; o0 += 2) plaza.push(at(s0, o0));
-    for (let s0 = -8; s0 <= 16; s0 += 2) foot.push(at(s0, Opl + 3));
-    for (let s0 = -26; s0 <= 22; s0 += 2) edge.push(at(s0, Opl + 1));
-    const Q = med(foot), E = Math.max(med(plaza), Q + 0.3);
-    // NW plaza edge: measure the quad lawn below it (L), the edge line (sE) and how far the lawn pocket reaches (oHi)
-    const lawnS = [];
-    for (let s0 = -41; s0 <= -35; s0 += 1) for (let o0 = 2; o0 <= 20; o0 += 2) lawnS.push(at(s0, o0));
-    const Ln = med(lawnS), crosses = [];
-    for (let o0 = 4; o0 <= 20; o0 += 2) for (let s0 = -34; s0 <= -20; s0 += 0.25) if (at(s0, o0) >= (E + Ln) / 2) { crosses.push(s0); break; }
-    const sE = crosses.length ? med(crosses) : -28;
-    let oHi = 22.6;
-    for (let o0 = 10; o0 <= 30; o0 += 0.5) if (at(-35, o0) > Ln + 0.6) { oHi = o0 - 0.7; break; }
-    S.nw = { E, L: Ln, sE, oHi };
-    terrain.flatten(f.rect(sE - 1.2, 22, -2, Opl), E);
-    S.lib = { E, Q, low: Math.min(Q, ...edge) };
-    { const Lz = nwLayout(f, S.nw); ctx.coreZones = [f.rect(Lz.sR - 1.5, sE + 1.5, -0.3, Lz.oE + 1.0)]; } // structures.js slopeWalls() keeps out of this zone
-    // terrain under the broad steps and the ramp legs never rises above the stone (lower-only; the plaza and the library are skipped)
-    {
-      const nw = S.nw, Lt = nwLayout(f, nw), sOf = (x, z) => (x - f.c[0]) * f.zd[0] + (z - f.c[1]) * f.zd[1];
-      const skipSteps = (x, z) => sOf(x, z) > sE + 0.2 || f.dist(x, z) < -0.3;   // steps: the plaza nodes under the first treads go down too
-      const low = (s0, s1, o0, o1, y0, y1, w, skip) => { const a = f.P2(s0, o0), b = f.P2(s1, o1); terrain.lowerBelow(a[0], a[1], b[0], b[1], w, y0 - 0.15, y1 - 0.15, 1.0, skip); };
-      const oc = (Lt.oS0 + Lt.oS1) / 2;
-      for (const sg of Lt.segs) low(sg.s1, sg.s0, oc, oc, sg.y, sg.y, Lt.oS1 - Lt.oS0, skipSteps);
-    }
+  if (lib) S.lib = { E: LIBRARY_FLOOR }; // entrance floor: three steps above the rim walk
+  if (dun) { // Dunton's reference level = median lidar height over the ground in front of its quad face
+    const dL = dunLayout(dun), pad = [], c = Math.cos(dL.ang), sn = Math.sin(dL.ang);
+    for (let u = -7; u <= 7; u += 1.5) for (let v = -5; v <= 5; v += 1.5) pad.push(terrain.heightAt(dL.ac[0] + u * c - v * sn, dL.ac[1] + u * sn + v * c));
+    S.dunLevel = pad.sort((p, q) => p - q)[pad.length >> 1];
   }
-  if (dun) {
-    // Dunton stands on a slope: the quad (SE) face is at lawn level, the other sides drop ~3 m. Level = median lidar height
-    // over the entrance apron; the downhill sides get a concrete skirt in build().
-    const pad = [];
-    for (let u = -7; u <= 7; u += 1.5) for (let v = -5; v <= 5; v += 1.5) { const c = Math.cos(dL.ang), sn = Math.sin(dL.ang); pad.push(terrain.heightAt(dL.ac[0] + u * c - v * sn, dL.ac[1] + u * sn + v * c)); }
-    dLvl = pad.sort((p, q) => p - q)[pad.length >> 1];
-    terrain.flatten(rotRect(dL.ac[0], dL.ac[1], dL.ang, 16, 12, 2), dLvl);
-    S.dunLevel = dLvl;
-  }
+  prepareQuad(ctx); // round 9: every level around the quad
 }
+export function afterPrepare(ctx) { afterPrepareQuad(ctx); } // after ground.js has graded the other paths
 
 // ---------------------------------------------------------------- textures
 function tex(w, h, draw, aniso = 8) {
@@ -284,7 +218,7 @@ const brickPaverTex = () => tex(256, 256, (g, w, h) => {
   speckle(g, w, h, 300, '60,45,40', 0.06);
 });
 // one atlas for all lettering (plain sans, no logos). Regions in pixels [x, y, w, h].
-const SIGNS = { campus: [0, 0, 1024, 256], library: [0, 256, 300, 240], dunton: [320, 256, 300, 200] };
+const SIGNS = { campus: [0, 0, 1024, 256], library: [0, 256, 300, 240], dunton: [320, 256, 300, 200], theatre: [632, 262, 384, 64], pavilion: [632, 330, 384, 64], board: [632, 398, 120, 110] };
 const signAtlas = () => tex(1024, 512, (g) => {
   const F = 'system-ui, "Segoe UI", Arial, sans-serif';
   g.textAlign = 'center'; g.textBaseline = 'middle';
@@ -301,13 +235,20 @@ const signAtlas = () => tex(1024, 512, (g) => {
   };
   red(...SIGNS.library, 'MacOdrum', 'Library', '2');
   red(...SIGNS.dunton, 'Dunton', 'Tower', '17');
+  for (const [k, t] of [['theatre', 'Azrieli Theatre'], ['pavilion', 'Azrieli Pavilion']]) {
+    const [x, y, w, h] = SIGNS[k]; g.fillStyle = '#9c1b2a'; g.fillRect(x, y, w, h);
+    g.fillStyle = '#f4f1ea'; g.font = `600 44px ${F}`; g.fillText(t, x + w / 2, y + h / 2 + 2);
+  }
+  const [bx, by, bw, bh] = SIGNS.board; g.fillStyle = '#9c1b2a'; g.fillRect(bx, by, bw, bh);
+  g.fillStyle = '#f4f1ea'; g.font = `600 27px ${F}`; g.fillText('Azrieli', bx + bw / 2, by + 28); g.fillText('Theatre', bx + bw / 2, by + 60);
+  g.font = `600 15px ${F}`; g.fillText('Entrance', bx + bw / 2, by + 90);
 }, 4);
 
 // ---------------------------------------------------------------- build
 export function build(ctx) {
   T = ctx.THREE;
   const { scene, data, colliders, terrain, floors } = ctx;
-  const hAt = (x, z) => terrain.heightAt(x, z);
+  const hAt = (x, z) => terrain.heightAt(x, z), sAt = (x, z) => surfaceAt(hAt, x, z); // sAt: ground or the raised walks
   const root = new T.Group();
   root.name = 'landmarks-core';
   scene.add(root);
@@ -338,6 +279,7 @@ export function build(ctx) {
   bucket('paver', surf('sidewalk', { color: 0xefe9dc, ...offs(2) }), false, true);
   bucket('brickPaver', std({ map: brickPaverTex(), roughness: 1, ...offs(3) }), false);
   bucket('mulch', std({ color: 0x8e4429, roughness: 1, ...offs(2) }), false);
+  bucket('turf', surf('grass', { color: 0xffffff }), false, true);
   const vm = std({ vertexColors: true, roughness: 0.75 });
   bucket('vc', vm, true, false, true);
   bucket('signs', std({ map: signAtlas(), roughness: 0.55 }), false);
@@ -521,7 +463,7 @@ export function build(ctx) {
     for (const [u, v] of [[-13, -10], [13, -10], [13, 10], [-13, 10], [6, 11], [-5, -11]]) add('alu', cyl(...P(u, v), ROOF + 0.9, 0.05, 2.4, 4));
 
     // ground floor on the footprint itself (buildings.js makes exactly that solid): stone base, tall dark glazing, band
-    const doorP = P(o.hu - 0.45, 0), yF = hAt(...P(o.hu + 0.2, 0)) + 0.3; // threshold level (the flight lands here)
+    const doorP = P(o.hu - 0.45, 0), yF = DUNTON_DOOR; // the landing below the six OSM steps (quad.js)
     for (const e of edges(ring)) {
       if (e.len < 1) continue;
       const n = [e.nx, e.nz];
@@ -546,19 +488,7 @@ export function build(ctx) {
     const sg = P(o.hu + OUT + 0.06, -(o.hv - 3));
     signQuad('dunton', sg[0], yF + 2.6, sg[1], n, 2.1, 1.4);
 
-    // the sunken entrance court: paving under the overhang side and a picket railing along the apron edge with a gap at the flight
-    drape('paver', P, 15.0, 17.6, -11.5, 11.5, 1.0, () => true, 0.05);
-    for (const s of [-1, 1]) {
-      const pts = [];
-      for (let k = 0; k <= 4; k++) { const [x, z] = P(18.1, s * (2.4 + (9.0 * k) / 4)); pts.push([x, hAt(x, z) - 0.02, z]); }
-      picket(pts);
-      for (let k = 0; k < 4; k++) colliders.addPolygon(rotRect(...P(18.1, s * (2.4 + 9.0 * (k + 0.5) / 4)), o.a, 0.2, 9.0 / 4), pts[k][1] - 0.5, Math.max(pts[k][1], pts[k + 1][1]) + 1.1);
-    }
     blocked.push(obbRing(o, 1, 1, 2.8));
-    // apron paving toward the quad (apron graded level in prepare)
-    const { at } = L, ca = Math.cos(L.ang), sa = Math.sin(L.ang);
-    drape('paver', (a, c) => [L.ac[0] + a * ca - c * sa, L.ac[1] + a * sa + c * ca], -8, 8, -6, 6, 1.5, () => true, 0.045);
-    for (const s of [-1, 1]) planterSpots.push(at(s * 7, 3));
     S.dunDoor = { x: doorP[0], z: doorP[1], yF };
   }
 
@@ -668,54 +598,11 @@ export function build(ctx) {
       for (let k = 0.5; k < sh - 0.3; k += 0.45) add('metal', obbBox(o, u, v, lb + H + k, su + 0.1, sv + 0.1, 0.12));
     }
 
-    // plaza level = library floor level (lb). Broad steps + a front wall with picket rail run along the plaza's quad edge.
-    const Q = S.lib ? S.lib.Q : lb - 0.5, rise = lb - Q, N = Math.max(2, Math.ceil(rise / 0.17)), nT = N - 1, riser = rise / N, tread = 0.32;
-    const Opl = D + 20.5, sS0 = -8, sS1 = 16, oEnd = Opl + nT * tread;
-    // a single shallow step sits mostly in the smoothed lawn: keep its top just under the plaza so the grass never covers it
-    const treadY = (k) => (nT === 1 ? lb - 0.06 : lb - k * riser);
-    const sE0 = -12, sE1 = -3.2, o0e = 2.5;
-    const sbox = (s0, s1, oa, ob, y0, y1) => frameBox(...P2((s0 + s1) / 2, (oa + ob) / 2), phi, y0, s1 - s0, ob - oa, y1 - y0);
-    const prism = (s0, s1, prof) => {
-      const g = new T.ExtrudeGeometry(new T.Shape(prof.map(([oo, y]) => new T.Vector2(oo, y))), { depth: s1 - s0, bevelEnabled: false });
-      const [x0, z0] = P2(s0, 0);
-      g.applyMatrix4(new T.Matrix4().makeBasis(new T.Vector3(n[0], 0, n[1]), new T.Vector3(0, 1, 0), new T.Vector3(zd[0], 0, zd[1])).setPosition(x0, 0, z0));
-      return g.index ? g.toNonIndexed() : g;
-    };
-    const lowY = (S.lib ? S.lib.low : Q) - 0.4;
-    add('conc', sbox(sE0, sE1, -0.3, o0e, lb - 0.4, lb));              // entrance landing, flush with the plaza
-    for (let k = 1; k <= nT; k++) {
-      add('conc', sbox(sS0, sS1, Opl + (k - 1) * tread, Opl + k * tread, lowY, treadY(k)));
-      add('concDk', sbox(sS0, sS1, Opl + k * tread - 0.04, Opl + k * tread + 0.005, treadY(k) - 0.03, treadY(k) + 0.004)); // nosing
-    }
-    add('lime', [sbox(-26, sS0 - 0.3, Opl - 0.4, Opl, lowY, lb), sbox(sS1 + 0.3, 22, Opl - 0.4, Opl, lowY, lb)]); // front retaining walls
-    for (const [a, c2] of [[sS0 - 0.3, sS0], [sS1, sS1 + 0.3]]) add('lime', prism(a, c2, [[Opl - 0.4, lowY], [oEnd + 0.3, lowY], [oEnd + 0.3, Q + 0.9], [Opl - 0.4, lb + 0.9]]));
-    add('conc', [sbox(-26, sS0 - 0.3, Opl - 0.45, Opl + 0.06, lb, lb + 0.08), sbox(sS1 + 0.3, 22, Opl - 0.45, Opl + 0.06, lb, lb + 0.08)]); // coping
-    for (const [a, c2] of [[-26, sS0 - 0.35], [sS1 + 0.35, 22]]) {
-      const m = Math.ceil((c2 - a) / 2.4), pts = [];
-      for (let i = 0; i <= m; i++) { const [x, z] = P2(a + ((c2 - a) * i) / m, Opl - 0.2); pts.push([x, lb + 0.06, z]); }
-      picket(pts);
-    }
-    for (const sr of [sS0 - 0.15, sS1 + 0.15, (sS0 + sS1) / 2]) { // stair handrails
-      add('metal', prism(sr - 0.03, sr + 0.03, [[Opl - 0.3, lb + 1.0], [oEnd + 0.4, Q + 1.0], [oEnd + 0.4, Q + 1.07], [Opl - 0.3, lb + 1.07]]));
-      for (let k = 0; k <= nT + 1; k += 2) { const oo = Opl + k * tread - 0.1, yy = Math.max(Q, lb - k * riser); add('metal', sbox(sr - 0.03, sr + 0.03, oo, oo + 0.06, yy - 0.1, yy + 1.0)); }
-    }
-    // walkable surfaces
-    const oOf = (x, z) => f.dist(x, z);
-    floors.push({ kind: 'landing', ring: rect(sE0, sE1, -0.3, o0e), heightAt: () => lb });
-    floors.push({ kind: 'stairs', ring: rect(sS0, sS1, Opl, oEnd), heightAt: (x, z) => (nT === 1 ? lb - 0.06 : Math.min(lb, Math.max(Q, lb - riser * ((oOf(x, z) - Opl) / tread + 0.5)))) });
-    colliders.addPolygon(rect(-26, sS0 - 0.3, Opl - 0.4, Opl), lowY, lb + 1.0);
-    colliders.addPolygon(rect(sS1 + 0.3, 22, Opl - 0.4, Opl), lowY, lb + 1.0);
-    colliders.addPolygon(rect(sS0 - 0.3, sS0, Opl, oEnd + 0.3), lowY, lb + 0.9);
-    colliders.addPolygon(rect(sS1, sS1 + 0.3, Opl, oEnd + 0.3), lowY, lb + 0.9);
-    blocked.push(rect(-15, 1, -0.5, 4), rect(sS0 - 1, sS1 + 1, Opl - 1, oEnd + 1), rect(-sHalf, sHalf, -0.5, 1.5));
-
-    if (S.nw) buildNW(f);
-
-    // plaza paving + mulch beds with limestone boulders and low junipers beside the entrance
-    drape('paver', P2, -12, 12, 2.5, Opl - 0.45, 1.5, () => true, 0.045);
-    for (const [sa, sb, oa, ob] of [[5, 13, 4, 11], [-24, -16, 4, 11]]) {
+    blocked.push(rect(-15, 1, -0.5, 4), rect(-sHalf, sHalf, -0.5, 5)); // rim walk and entrance steps (quad.js)
+    // mulch beds with limestone boulders and low junipers on the lawn either side of the entrance walk (photo)
+    for (const [sa, sb, oa, ob] of [[-6.5, 1.5, 5.6, 12.5], [-20.5, -13.5, 5.6, 12.5]]) {
       drape('mulch', P2, sa, sb, oa, ob, 1.0, (s, o2) => ((s - (sa + sb) / 2) / ((sb - sa) / 2)) ** 2 + ((o2 - (oa + ob) / 2) / ((ob - oa) / 2)) ** 2 < 1.15, 0.07);
-      beds.push(rect(sa, sb, oa, ob));
+      beds.push(rect(sa, sb, oa, ob)); blocked.push(rect(sa, sb, oa, ob));
       for (let i = 0; i < 6; i++) {
         const [bx, bz] = P2(sa + 1.2 + rnd() * (sb - sa - 2.4), oa + 1.2 + rnd() * (ob - oa - 2.4));
         if (i < 3) boulders.push([bx, bz, 0.3 + rnd() * 0.35, rnd() * 6]);
@@ -724,109 +611,15 @@ export function build(ctx) {
     }
     // red 'MacOdrum Library' sign on two posts, right of the doors
     {
-      const [sx, sz] = P2(-12.8, 5.0), sy = hAt(sx, sz);
-      for (const k of [-0.55, 0.55]) fb('metal', -12.8 + k, 5.0, sy - 0.1, 0.09, 0.09, 1.6);
+      const [sx, sz] = P2(-15.6, 3.7), sy = sAt(sx, sz);
+      for (const k of [-0.55, 0.55]) fb('metal', -15.6 + k, 3.7, sy - 0.1, 0.09, 0.09, 1.6);
       add('metal', frameBox(sx, sz, phi, sy + 1.25, 1.32, 0.07, 1.08));
       for (const side of [1, -1]) signQuad('library', sx + n[0] * side * 0.045, sy + 1.79, sz + n[1] * side * 0.045, [n[0] * side, n[1] * side], 1.25, 1.0);
-      colliders.addPolygon(rect(-13.5, -12.1, 4.9, 5.1), sy - 0.5, sy + 2.3);
+      colliders.addPolygon(rect(-16.3, -14.9, 3.6, 3.8), sy - 0.5, sy + 2.3);
     }
-    // 'Carleton University' marker on the plaza, to one side, facing the library front
-    const ang = Math.atan2(e.dz, e.dx);
     const Pe = (s, o2) => [f.c[0] + e.dx * s + e.nx * o2, f.c[1] + e.dz * s + e.nz * o2];
-    campusSign(...Pe(W / 2 + 7, D + 14), ang, [e.nx, e.nz]);
-    planterSpots.push(P2(3, 3), P2(-17.5, 2.5));
+    planterSpots.push(P2(22, 1.1), ...[[80.5, -14], [85.5, -6], [80.5, -6]].map(([u, v]) => quadXZ(u, v))); // + three on the Azrieli plaza
     return { e, P: Pe, W, D, plazaY: lb };
-  }
-
-  // ---- north-west plaza edge: dressed limestone retaining wall, broad steps down to the lawn, ramp (lidar-derived)
-  function buildNW(f) {
-    const nw = S.nw, Lt = nwLayout(f, nw), { E, L, sE } = nw, { P2, rect } = f, phi = Math.atan2(f.zd[1], f.zd[0]);
-    const fbx = (s0, s1, o0, o1, y0, y1) => frameBox(...P2((s0 + s1) / 2, (o0 + o1) / 2), phi, y0, s1 - s0, o1 - o0, y1 - y0);
-    const sOf = (x, z) => (x - f.c[0]) * f.zd[0] + (z - f.c[1]) * f.zd[1];
-    let lowB = Lt.base; // walls reach below the smoothed lawn wherever it is
-    for (let s = Lt.sR; s <= sE; s += 2) for (let o = 0; o <= Lt.oE; o += 2) lowB = Math.min(lowB, hAt(...P2(s, o)) - 0.3);
-    const railLine = (sc, o0, o1, y, dz = 2.4) => {
-      const m = Math.max(1, Math.ceil(Math.abs(o1 - o0) / dz)), pts = [];
-      for (let i = 0; i <= m; i++) { const [x, z] = P2(sc, o0 + ((o1 - o0) * i) / m); pts.push([x, y, z]); }
-      picket(pts);
-    };
-    const wallRange = (o0, o1) => {
-      add('lime', fbx(sE - 2.4, sE - 0.05, o0, o1, lowB, E));
-      add('conc', fbx(sE - 2.52, sE + 0.1, o0, o1, E, E + 0.08));
-      railLine(sE - 2.3, o0, o1, E + 0.08);
-      colliders.addPolygon(rect(sE - 2.45, sE - 0.2, o0, o1), lowB, E + 1.05);
-    };
-    wallRange(0, Lt.oS0 - 0.35);
-    wallRange(Lt.oS1 + 0.6, Lt.oR0 - 0.1);
-    wallRange(Lt.oR1 + 0.1, Lt.oE);
-    // broad steps: treads from lowB up (solid), cheek walls with a cap and stepped black rails
-    const railW = [], railE = [];
-    for (const sg of Lt.segs) {
-      add('conc', fbx(sg.s0, sg.s1, Lt.oS0, Lt.oS1, lowB, sg.y));
-      const top = sg.y + 0.95;
-      for (const [oa, ob] of [[Lt.oS0 - 0.35, Lt.oS0], [Lt.oS1, Lt.oS1 + 0.6]]) { add('lime', fbx(sg.s0, sg.s1, oa, ob, lowB, top)); add('conc', fbx(sg.s0 - 0.02, sg.s1 + 0.02, oa - 0.04, ob + 0.04, top, top + 0.07)); }
-      [Lt.oS0 - 0.17, Lt.oS1 + 0.3].forEach((o, i) => { const [x, z] = P2((sg.s0 + sg.s1) / 2, o); (i ? railE : railW).push([x, top + 0.07, z]); });
-      if (!sg.landing) add('concDk', fbx(sg.s0, sg.s0 + 0.035, Lt.oS0, Lt.oS1, sg.y - 0.02, sg.y + 0.008));
-    }
-    for (const rl of [railW, railE]) for (let i = 0; i < rl.length - 1; i++) {
-      const a = rl[i], b = rl[i + 1], d = new T.Vector3(b[0] - a[0], b[1] - a[1], b[2] - a[2]), len = d.length();
-      add('metal', new T.BoxGeometry(len, 0.05, 0.05).applyQuaternion(new T.Quaternion().setFromUnitVectors(new T.Vector3(1, 0, 0), d.normalize())).translate((a[0] + b[0]) / 2, (a[1] + b[1]) / 2 + 0.45, (a[2] + b[2]) / 2));
-      if (i % 3 === 0) add('metal', new T.BoxGeometry(0.05, 0.45, 0.05).translate(a[0], a[1] + 0.22, a[2]));
-    }
-    for (const [oa, ob] of [[Lt.oS0 - 0.35, Lt.oS0], [Lt.oS1, Lt.oS1 + 0.6]]) {
-      colliders.addPolygon(rect(Lt.sEnd, sE + 0.1, oa, ob), lowB, E + 1.05);
-      add('lime', fbx(sE - 0.05, sE + 0.05, oa, ob, lowB, E));
-    }
-    floors.push({ kind: 'stairs', ring: rect(Lt.sEnd, sE + 3.6, Lt.oS0, Lt.oS1), heightAt: (x, z) => {
-      const sv = sOf(x, z);
-      if (sv >= sE) return E;
-      for (const sg of Lt.segs) if (sv >= sg.s0 && sv <= sg.s1) return sg.y;
-      return L;
-    } });
-    floors.push({ kind: 'plaza', ring: rect(sE - 2.4, sE + 3.6, Lt.oS1, Lt.oE), heightAt: () => E });
-    floors.push({ kind: 'plaza', ring: rect(sE - 2.4, sE + 3.6, 0, Lt.oS0), heightAt: () => E });
-    drape('paver', P2, sE, sE + 3.6, 0.65, Lt.oS0 - 0.35, 1.2, () => true, 0.045);
-    drape('paver', P2, sE - 0.1, sE + 3.6, Lt.oS1 + 0.6, Lt.oE, 1.2, () => true, 0.045);
-    // straight ramp: lawn (far end) up to the plaza edge, solid deck with a picket rail each side
-    {
-      const oc = (Lt.oR0 + Lt.oR1) / 2, [x0, z0] = P2(Lt.sR, oc), [x1, z1] = P2(Lt.sRt, oc), w = Lt.oR1 - Lt.oR0;
-      const len = Math.hypot(x1 - x0, z1 - z0), px = (-(z1 - z0) / len) * w / 2, pz = ((x1 - x0) / len) * w / 2;
-      // the ramp starts exactly on the (smoothed) lawn
-      const Lr = hAt(x0, z0) + 0.01, yR = (sv) => Lr + ((Math.max(Lt.sR, Math.min(Lt.sRt, sv)) - Lt.sR) / (Lt.sRt - Lt.sR)) * (E - Lr);
-      const al = [x0 + px, z0 + pz], ar = [x0 - px, z0 - pz], bl = [x1 + px, z1 + pz], br = [x1 - px, z1 - pz];
-      const V = (c, y) => [c[0], y, c[1]], pos = [], q = (a, b, c, d) => pos.push(...a, ...b, ...c, ...a, ...c, ...d);
-      q(V(al, Lr), V(ar, Lr), V(br, E), V(bl, E));
-      q(V(al, lowB), V(al, Lr), V(bl, E), V(bl, lowB));
-      q(V(ar, Lr), V(ar, lowB), V(br, lowB), V(br, E));
-      q(V(al, lowB), V(ar, lowB), V(ar, Lr), V(al, Lr));
-      q(V(bl, E), V(br, E), V(br, lowB), V(bl, lowB));
-      const g = new T.BufferGeometry();
-      g.setAttribute('position', new T.Float32BufferAttribute(pos, 3));
-      g.computeVertexNormals();
-      add('concDS', g);
-      floors.push({ kind: 'ramp', ring: rect(Lt.sR, Lt.sRt + 0.5, Lt.oR0, Lt.oR1), heightAt: (x, z) => yR(sOf(x, z)) });
-      for (const oo of [Lt.oR0 - 0.08, Lt.oR1 + 0.08]) {
-        const m = Math.ceil((Lt.sRt - Lt.sR) / 2.4), pts = [];
-        for (let i = 0; i <= m; i++) { const sv = Lt.sR + ((Lt.sRt - Lt.sR) * i) / m, [x, z] = P2(sv, oo); pts.push([x, yR(sv), z]); }
-        picket(pts);
-        for (let i = 0; i < m; i++) { const s0 = Lt.sR + ((Lt.sRt - Lt.sR) * i) / m, s1 = Lt.sR + ((Lt.sRt - Lt.sR) * (i + 1)) / m; colliders.addPolygon(rect(s0, s1, oo - 0.1, oo + 0.1), lowB, yR(s1) + 1.1); }
-      }
-    }
-    blocked.push(rect(Lt.sR - 1, sE + 1, -0.5, Lt.oE + 0.5));
-    S.nwBuilt = { N: Lt.N, riser: Lt.riser, flights: Lt.k, segs: Lt.segs.length, sEnd: Lt.sEnd, lowB };
-  }
-
-  // ---------------------------------------------------------------- campus marker sign
-  function campusSign(x, z, ang, n) {
-    const L = 6.4, gy = hAt(x, z);
-    const P0 = (u, y0, al, ac, h) => frameBox(x + Math.cos(ang) * u, z + Math.sin(ang) * u, ang, gy + y0 - 0.2, al, ac, h);
-    const parts = [P0(0, 0, L + 0.6, 0.9, 0.38), P0(0, 0.18, L + 0.2, 0.6, 0.12)];
-    for (const sg of [-1, 1]) parts.push(P0(sg * (L / 2 - 0.2), 0.3, 0.55, 0.5, 1.6), P0(sg * (L / 2 - 0.2), 1.9, 0.75, 0.68, 0.14));
-    parts.push(P0(0, 1.62, L - 0.6, 0.45, 0.1), P0(0, 0.3, L - 0.6, 0.45, 0.1));
-    add('conc', parts);
-    add('metal', frameBox(x, z, ang, gy + 0.2, L - 1.0, 0.4, 1.2));
-    for (const side of [1, -1]) signQuad('campus', x + n[0] * side * 0.21, gy + 0.8, z + n[1] * side * 0.21, [n[0] * side, n[1] * side], L - 1.0, 1.2);
-    colliders.addPolygon(rotRect(x, z, ang, 6.4, 0.8), gy - 0.2, gy + 2.2);
   }
 
   // ---------------------------------------------------------------- quad furniture
@@ -865,6 +658,7 @@ export function build(ctx) {
     };
     const stairRings = (floors || []).filter((f) => ['stairs', 'steps', 'ramp', 'landing', 'court'].includes(f.kind) && f.ring && f.ring.some(([x, z]) => inBox(x, z)));
     const onStairs = (x, z, m = 0.9) => {
+      if (onRaised(x, z, m)) return true;
       for (const r of stairRings) if (pip(x, z, r) || pip(x + m, z, r) || pip(x - m, z, r) || pip(x, z + m, r) || pip(x, z - m, r)) return true;
       for (const rd of stepRoads) for (let i = 0; i < rd.pts.length - 1; i++) if (segD(x, z, ...rd.pts[i], ...rd.pts[i + 1]) < (rd.width || 2) / 2 + m) return true;
       return false;
@@ -882,6 +676,7 @@ export function build(ctx) {
       const n = nearPath(x, z);
       benches.push([x, z, Math.atan2(n.px - x, n.pz - z)]);
     }
+    for (const [u, v, a] of [[83, -14, 0], [83, -6, 0], [30, 62.3, Math.PI], [42, 62.3, Math.PI], [70, 62.3, Math.PI]]) { const [x, z] = quadXZ(u, v); benches.push([x, z, Math.atan2(0.5659, 0.8245) + a]); } // Azrieli plaza and the Paterson side of the rim, facing the lawn
     if (libInfo) { // extra lamps / benches flanking the library front
       const { P, W, D } = libInfo;
       for (const s of [-W / 2 - 3, W / 2 + 3]) { const q = P(s, D + 8); if (!ribbonHit(q[0], q[1])) lamps.push(q); }
@@ -896,7 +691,7 @@ export function build(ctx) {
       m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false;
       root.add(m);
     };
-    const put = (d, x, z, a = 0, s = 1, dy = 0) => { d.position.set(x, hAt(x, z) + dy, z); d.rotation.set(0, a, 0); d.scale.set(s, s, s); };
+    const put = (d, x, z, a = 0, s = 1, dy = 0) => { d.position.set(x, sAt(x, z) + dy, z); d.rotation.set(0, a, 0); d.scale.set(s, s, s); };
     const BLK = '#202326';
     // campus lamp post: black pole with a tapered glass lantern and cap (photo Carleton_Quad_2020)
     const lampGeo = mergeGeometries([
@@ -922,8 +717,8 @@ export function build(ctx) {
       return mergeGeometries(g);
     };
     inst(bench(BLK), benches, (d, [x, z, a]) => { // follows the slope along its length
-      const dx = Math.cos(a) * 0.9, dz = -Math.sin(a) * 0.9, h1 = hAt(x + dx, z + dz), h0 = hAt(x - dx, z - dz);
-      d.position.set(x, (h0 + h1) / 4 + hAt(x, z) / 2, z); d.rotation.set(0, a, Math.atan2(h1 - h0, 1.8), 'YXZ'); d.scale.set(1, 1, 1);
+      const dx = Math.cos(a) * 0.9, dz = -Math.sin(a) * 0.9, h1 = sAt(x + dx, z + dz), h0 = sAt(x - dx, z - dz);
+      d.position.set(x, (h0 + h1) / 4 + sAt(x, z) / 2, z); d.rotation.set(0, a, Math.atan2(h1 - h0, 1.8), 'YXZ'); d.scale.set(1, 1, 1);
     });
     for (const [x, z] of benches) colliders.addCircle(x, z, 0.6);
     // planters: concrete drum with a fall shrub
@@ -1017,6 +812,7 @@ export function build(ctx) {
   bucket('vc0', std({ color: 0xa31f2c, roughness: 0.5, metalness: 0.2 }), false); // red door frames
   if (dunton) buildDunton(dunton);
   if (lib) libInfo = buildLibrary(lib);
+  S.levels = buildQuadLevels(ctx, { T, add, picket, face, paint, frameBox, signQuad });
   buildQuad();
 
   // flush: one mesh per material

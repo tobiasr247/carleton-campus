@@ -62,6 +62,7 @@ const ctx = {
   terrain: null,             // set in boot(): { heightAt(x,z), minUnder(ring), maxUnder(ring), flatten, carveLine }
   floors: [],                // walkable non-terrain surfaces: { ring:[[x,z]..], heightAt(x,z), kind } (bridges, stairs, decks)
 };
+ctx.levelPins = []; ctx.ownWays = new Set(); // round 9: {ring, y} flats and way ids ground.js must not regrade (pushed in prepare)
 window.__campus = ctx; ctx._updaters = updaters; // debug handles
 ctx.interact = createInteract(ctx);
 

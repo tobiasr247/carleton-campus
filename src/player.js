@@ -267,7 +267,9 @@ export function build(ctx) {
     const [sx, sz] = at.split(',').map(Number);
     if (Number.isFinite(sx) && Number.isFinite(sz)) { const f = findFree(world, sx, sz, gTerr); spawn = { x: f.x, z: f.z, yaw: 0 }; }
   }
-  const place = (x, z) => { pos.x = x; pos.z = z; feet = ground.groundAt(x, z, gTerr(x, z) + STEP); pos.y = feet + EYE; vy = 0; onGround = true; stepOff = 0; };
+  // where a teleport lands: terrain, or a floor above it that leaves no room (< 2 m) to stand underneath (raised paving, steps)
+  const landing = (x, z) => { let g = gTerr(x, z); for (let i = 0; i < 4; i++) { const h = ground.groundAt(x, z, g + 2 - STEP); if (h <= g + 0.01) break; g = h; } return g; };
+  const place = (x, z) => { pos.x = x; pos.z = z; feet = landing(x, z); pos.y = feet + EYE; vy = 0; onGround = true; stepOff = 0; };
   spawn = spawn || defaultSpawn(data, world, gTerr);
   place(spawn.x, spawn.z); yaw = spawn.yaw;
 
@@ -286,7 +288,7 @@ export function build(ctx) {
     get onGround() { return onGround; },
     face(y) { yaw = y; }, // turn in place (tests, ui)
     teleport(x, z, y = yaw, feetY = null) { // feetY: land on the highest floor at or below it (platforms, decks); default = terrain level
-      const g = feetY === null ? gTerr : (a, b) => ground.groundAt(a, b, feetY);
+      const g = feetY === null ? landing : (a, b) => ground.groundAt(a, b, feetY);
       const f = findFree(world, x, z, g);
       place(f.x, f.z); if (feetY !== null) { feet = g(f.x, f.z); pos.y = feet + EYE; } vel.x = vel.z = 0; yaw = y;
     },

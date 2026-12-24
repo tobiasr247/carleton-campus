@@ -10,13 +10,28 @@ export async function loadTerrain(url = 'data/terrain.json') {
   const h = new Float32Array(n);
   for (let i = 0; i < n; i++) h[i] = (bin.charCodeAt(2 * i) | (bin.charCodeAt(2 * i + 1) << 8)) * t.scale;
   const { x0, z0, cell, nx, nz } = t;
+  const raw = h.slice(); // the untouched lidar: what the ground really does, whatever the modules carve later
 
-  function heightAt(x, z) {
+  function sample(h, x, z) {
     let fx = (x - x0) / cell, fz = (z - z0) / cell;
     fx = Math.min(Math.max(fx, 0), nx - 1.001); fz = Math.min(Math.max(fz, 0), nz - 1.001);
     const j = Math.floor(fx), i = Math.floor(fz), u = fx - j, v = fz - i, k = i * nx + j;
     return (h[k] * (1 - u) + h[k + 1] * u) * (1 - v) + (h[k + nx] * (1 - u) + h[k + nx + 1] * u) * v;
   }
+  const baseAt = (x, z) => sample(h, x, z), rawAt = (x, z) => sample(raw, x, z);
+  // Sidewalks beside a kerb stand 15 cm above the road. The 2 m grid can't hold that edge, so ground.js (first build) hands over
+  // a fine layer: index[cell] = start of (SUB+1)^2 heights to add inside that cell, or -1. heightAt = grid + lift.
+  let lift = null;
+  const setLift = (index, data, sub) => { lift = { index, data, sub }; };
+  function liftAt(x, z) {
+    if (!lift) return 0;
+    const fx = (x - x0) / cell, fz = (z - z0) / cell, j = Math.floor(fx), i = Math.floor(fz);
+    if (j < 0 || i < 0 || j >= nx - 1 || i >= nz - 1) return 0;
+    const o = lift.index[i * nx + j]; if (o < 0) return 0;
+    const S = lift.sub, d = lift.data, u = (fx - j) * S, v = (fz - i) * S, a = Math.min(S - 1, u | 0), b = Math.min(S - 1, v | 0), p = u - a, q = v - b, k = o + b * (S + 1) + a;
+    return (d[k] * (1 - p) + d[k + 1] * p) * (1 - q) + (d[k + S + 1] * (1 - p) + d[k + S + 2] * p) * q;
+  }
+  const heightAt = (x, z) => lift ? sample(h, x, z) + liftAt(x, z) : sample(h, x, z);
   // Sample a ring's vertices, edge midpoints and centroid.
   function samples(ring) {
     const out = [];
@@ -117,6 +132,10 @@ export async function loadTerrain(url = 'data/terrain.json') {
   }
   // Lower-only: every grid node within width/2 + margin of segment a->b is pushed down to at most the line y0->y1.
   // Never raises anything, so it can't bury a neighbour. margin >= cell*sqrt2 makes bilinear samples on the strip obey it.
+  // Once paths are graded (protect), their nodes just beside the strip stay put: a walk past a stair flight must not get a hole;
+  // the cheek walls hide a small difference; a big one (> 0.35 m) stands only beside an apron (margin < 0.8), never over treads.
+  let kept = null;
+  const protect = mask => { kept = mask; };
   function lowerBelow(ax, az, bx, bz, width, y0, y1, margin = cell * 1.45, skip = null) {
     const reach = width / 2 + margin, dx = bx - ax, dz = bz - az, L2 = dx * dx + dz * dz || 1;
     const j0 = Math.max(0, Math.floor((Math.min(ax, bx) - reach - x0) / cell)), j1 = Math.min(nx - 1, Math.ceil((Math.max(ax, bx) + reach - x0) / cell));
@@ -124,11 +143,11 @@ export async function loadTerrain(url = 'data/terrain.json') {
     for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
       const x = x0 + j * cell, z = z0 + i * cell;
       const tu = ((x - ax) * dx + (z - az) * dz) / L2, t = Math.max(0, Math.min(1, tu));
-      if (Math.hypot(x - ax - dx * t, z - az - dz * t) > reach) continue;
+      const off = Math.hypot(x - ax - dx * t, z - az - dz * t); if (off > reach) continue;
       if (skip === 'sides' && (tu < 0 || tu > 1)) continue; // beside the segment only, never past its ends
       else if (typeof skip === 'function' && skip(x, z)) continue;
       const k = i * nx + j, y = y0 + (y1 - y0) * t;
-      if (h[k] > y) h[k] = y;
+      if (h[k] > y && !(kept && kept[k] && off > width / 2 + (h[k] - y < 0.35 ? 0 : margin < 0.8 ? 0.35 : 99))) h[k] = y;
     }
   }
   // After every prepare(): split the grid into 2x2-node blocks ("coarse cells", 2*cell wide). A block whose inner and
@@ -156,7 +175,7 @@ export async function loadTerrain(url = 'data/terrain.json') {
     fineMask = { fine, ncx, ncz };
     return fineMask;
   }
-  return { heightAt, minUnder, maxUnder, flatten, carveLine, gradeRoad, lowerBelow, finalize, get fineMask() { return fineMask; }, datum: t.datum, cell, bounds: { x0, z0, x1: x0 + (nx - 1) * cell, z1: z0 + (nz - 1) * cell } };
+  return { heightAt, baseAt, rawAt, liftAt, setLift, grid: { h, nx, nz, x0, z0, cell }, minUnder, maxUnder, flatten, carveLine, gradeRoad, lowerBelow, protect, finalize, get fineMask() { return fineMask; }, datum: t.datum, cell, bounds: { x0, z0, x1: x0 + (nx - 1) * cell, z1: z0 + (nz - 1) * cell } };
 }
 
 export const inside = pip;

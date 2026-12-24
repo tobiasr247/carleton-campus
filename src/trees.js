@@ -1033,7 +1033,7 @@ export async function build(ctx) {
   fl.frustumCulled = false; fl.name = 'falling-leaves'; scene.add(fl);
 
   ctx.onUpdate((dt, t) => {
-    const cx = cam.position.x, cz = cam.position.z;
+    const cx = cam.position.x, cz = cam.position.z, aboard = !!(ctx.transit?.riding || ctx.transit?.driving); // no leaves inside a bus or train
     for (let i = 0; i < N; i++) {
       const s = st[i];
       s.y -= s.sp * dt; s.x += Math.sin(t * 0.8 + s.ph) * 0.6 * dt + 0.3 * dt; s.z += Math.cos(t * 0.6 + s.ph) * 0.5 * dt;
@@ -1044,7 +1044,7 @@ export async function build(ctx) {
       if (Math.abs(dx) > R) s.x -= Math.round(dx / (2 * R)) * 2 * R;
       if (Math.abs(dz) > R) s.z -= Math.round(dz / (2 * R)) * 2 * R;
       dummy.position.set(s.x, hAt(s.x, s.z) + s.y, s.z);
-      dummy.rotation.set(s.rot, s.ph, s.rot * 0.7); dummy.scale.setScalar(1); dummy.updateMatrix();
+      dummy.rotation.set(s.rot, s.ph, s.rot * 0.7); dummy.scale.setScalar(aboard && Math.hypot(s.x - cx, s.z - cz) < 9 ? 0 : 1); dummy.updateMatrix();
       fl.setMatrixAt(i, dummy.matrix);
     }
     fl.instanceMatrix.needsUpdate = true;

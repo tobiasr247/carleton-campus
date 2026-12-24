@@ -155,6 +155,7 @@
     "windows": "fins"
   },
   "Azrieli Theatre": {
+    "height": 15.7,
     "material": "brick",
     "colour": "#7d5648",
     "roofColour": "#5a5d60",

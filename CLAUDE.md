@@ -49,6 +49,11 @@ Round 7: `ctx.canopy` = data/canopy.json (`tools/canopy.py`: lidar DSM−DTM tre
 Round 8 engine notes: `src/geom.js` pip = shared fast point-in-polygon (use it); `src/chunk.js` tiles big meshes after build; `src/sort.js` draws ground last;
 `src/quality.js` picks the resolution during warm-up (never resize the canvas in play: 1-2 s freeze). `__campus.loadTimes` = ms per load step. Syntax: `bash tools/check.sh`.
 UHD 630, Medium, 1280x720: 45-56 fps on a quiet laptop, 27-39 with other apps busy; first visit loads in 21-26 s from Pages (7-8 s is shader warm-up). itch.io zip: `python -I tools/package.py` -> dist/campus-drive.zip.
+Round 9 (docs/ROUND9.md, "Real layout" = the user's own description, beats inference): `src/landmarks/quad.js` builds all levels round the quad (rim 20.9);
+`src/pathgrade.js` solves one smooth height profile for the path network; `ctx.levelPins` ({ring,y}) and `ctx.ownWays` (way ids) keep it off built levels.
+The Herzberg walk is LEVEL (11.95) to a 2nd-floor door between Steacie and Richcraft: no stairs down. P16's ramp is outside the Richcraft passage.
+`tools/run.mjs <script> [png|-] [quality] [query]` = headless real-browser check (one at a time); `tools/walk.js` = key-press walks, `tools/lumps.js` = path lump audit: run both after ground changes.
+Building height counts from the lowest ground under it. The FED truck's door livery (`FED_LIVERY`) is the one logo the user asked for.
 Signs/lettering: plain sans-serif only, never Carleton logo or wordmark-style serif lettering. Scorecard: docs/AGENTS.md.
 
 ## Coordinates & data (data/campus.json)
@@ -99,10 +104,10 @@ Signs/lettering: plain sans-serif only, never Carleton logo or wordmark-style se
 | index.html, src/main.js | orchestrator |
 | src/player.js | A1 player/collision |
 | src/buildings.js, src/style.js | A2 buildings/facades |
-| src/ground.js | A3 ground/roads/water |
+| src/ground.js, src/pathgrade.js | A3 ground/roads/water/paths |
 | src/trees.js | A4 vegetation |
 | src/sky.js | A5 lighting/atmosphere |
-| src/landmarks/core.js (Dunton, Library, quad) | A6 |
+| src/landmarks/core.js (Dunton, Library), src/landmarks/quad.js (quad levels, stairs, Azrieli) | A6 |
 | src/landmarks/east.js (Nicol, Richcraft, Canal, Nideyinàn, Mackenzie, Minto) | A7 |
 | src/ui.js | A8 HUD/minimap/labels |
 | src/structures.js (stairs, footbridges, outdoor underpasses, rail bridge/portals, walls, fences) | A11 structures |

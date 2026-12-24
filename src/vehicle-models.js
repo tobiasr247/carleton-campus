@@ -1,10 +1,12 @@
-// A15: 10 original procedural vehicles (lofted bodies, no real brands). Test page: tools/vehicle-viewer.html
+// A15: original procedural vehicles (lofted bodies, no real brands). Test page: tools/vehicle-viewer.html
+// 11th: the Faculty of Engineering and Design work truck (user's own request, docs/ROUND9.md row F). FED_LIVERY = false removes its door decals.
 // API (A14): makeVehicle(id, THREE, ctx, {color}) -> { group, wheels:[{node,steer,front,left}], steeringWheel?, setBrake(b), setLights(b), setLOD('near'|'far') }
 // group origin = ground under wheelbase centre, forward = -z, x right, metres.
 // Animate: wheel node.rotation.y = steer angle (rad, + = left), node.rotation.x -= speed*dt/wheelRadius (roll forward);
 //          steeringWheel.rotation.z = steer*steeringWheel.userData.ratio (+ = left; ratio is 5 for all, handlebars divide it back). Don't touch its other rotations.
 // Near LOD: 6 draw calls (paint, trim, glass, lamps, 4 wheels instanced, steering wheel; 2-wheelers/cart fewer). Far: 1. Wheel meshes
 // are instanced and follow the wheel nodes automatically (in updateMatrixWorld), so just rotate the nodes.
+export const FED_LIVERY = true;
 const S = (id, name, length, width, height, wheelBase, track, wheelRadius, mass, topSpeed, accel, brake, steerMax, grip, sound, seat, hood, dist, camH, extra) =>
   ({ id, name, length, width, height, wheelBase, track, wheelRadius, mass, topSpeed, accel, brake, steerMax, grip, sound, seat, hood, chase: { dist, height: camH }, ...extra });
 export const SPECS = [
@@ -18,6 +20,7 @@ export const SPECS = [
   S('wagon80s', 'Northwind wagon', 4.74, 1.76, 1.47, 2.72, 1.48, 0.32, 1400, 41, 3.2, 7, 0.58, 0.9, 'v6', [-0.36, 1.2, 0.02], [0, 1.28, -0.85], 6.2, 2.1),
   S('coupe', 'Kestrel coupe', 4.42, 1.86, 1.3, 2.62, 1.6, 0.34, 1400, 68, 6.5, 11, 0.56, 1.1, 'v6', [-0.36, 1.06, 0.14], [0, 1.15, -0.75], 5.8, 1.9),
   S('hypercar', 'Corvida Aria', 4.66, 2.04, 1.18, 2.78, 1.7, 0.355, 1250, 106, 12, 16, 0.52, 1.35, 'v12', [-0.33, 0.96, -0.08], [0, 1.02, -0.9], 6.0, 1.75),
+  S('fedtruck', 'FED truck', 5.88, 2.08, 2.16, 3.73, 1.76, 0.41, 2400, 46, 3.8, 8, 0.55, 0.92, 'v6', [-0.44, 1.74, -0.36], [0, 1.86, -1.45], 7.8, 2.8),
 ];
 
 // ---------------------------------------------------------------- materials descriptors (vertex data)
@@ -100,7 +103,7 @@ function curve(p) {
 }
 
 // ---------------------------------------------------------------- tiny 3x5 pixel font for plates
-const FONT = { A: '25755', B: '65656', C: '34443', E: '74647', I: '72227', N: '57775', O: '25552', R: '65655', S: '34216', T: '72222', U: '55557', V: '55552', K: '55655', M: '57755', P: '65644', L: '44447', D: '65556', G: '34553', H: '55755', Y: '55222', W: '55775', 0: '75557', 1: '26227', 2: '61247', 3: '61216', 5: '74616', 6: '34757', 7: '71222', 8: '75757', 9: '75716', 4: '55711', ' ': '00000', '-': '00700' };
+const FONT = { A: '25755', B: '65656', C: '34443', E: '74647', F: '74644', I: '72227', N: '57775', O: '25552', R: '65655', S: '34216', T: '72222', U: '55557', V: '55552', K: '55655', M: '57755', P: '65644', L: '44447', D: '65556', G: '34553', H: '55755', Y: '55222', W: '55775', 0: '75557', 1: '26227', 2: '61247', 3: '61216', 5: '74616', 6: '34757', 7: '71222', 8: '75757', 9: '75716', 4: '55711', ' ': '00000', '-': '00700' };
 function plate(B, text, x, y, z, dir) { // dir -1 = faces front (-z), +1 = faces rear
   B.box('trim', PLATE, 0.34, 0.165, 0.012, [x, y, z]);
   B.box('trim', INK, 0.31, 0.012, 0.004, [x, y + 0.064, z + dir * 0.008]);
@@ -123,7 +126,16 @@ function wheelGeo(B, o, seg = 36) {
   lathe([[-h * 0.86, R], [-h * 0.55, R - 0.045]], GUN);
   if (!o.noDisc) lathe([[-h * 0.2, R * 0.8], [-h * 0.05, R * 0.8], [h * 0.02, R * 0.34], [h * 0.02, 0.01]], M(0x6e7176, 0.4, 0.85));
   const hx = h * (style === 'dish' || style === 'hubcap' ? 0.66 : 0.8), hr = Math.max(0.028, R * 0.22);
-  if (style === 'hubcap') lathe([[h * 0.66, R - 0.034], [h * 0.82, R * 0.78], [h * 0.74, R * 0.62], [h * 0.92, R * 0.34], [h * 0.98, R * 0.12], [h, 0.002]], face, 35);
+  if (style === 'steel') { // pressed steel disc: ring of round holes, plain eight-lobed centre
+    lathe([[h * 0.66, R - 0.034], [h * 0.5, R * 0.87], [h * 0.74, R * 0.8], [h * 0.74, R * 0.5], [h * 0.9, R * 0.42], [h * 0.9, R * 0.3]], face, 30);
+    for (let k = 0; k < 14; k++) {
+      const a = k / 14 * Math.PI * 2, q = R * 0.65, pos = [h * 0.74 + 0.003, q * Math.cos(a), q * Math.sin(a)];
+      B.geo('wheel', new T.CircleGeometry(R * 0.095, 10), LINER, pos, [0, Math.PI / 2, 0]);
+      B.geo('wheel', new T.TorusGeometry(R * 0.1, 0.005, 4, 12), ALU, pos, [0, Math.PI / 2, 0]);
+    }
+    lathe([[h * 0.9, R * 0.3], [h * 0.98, R * 0.27], [h * 1.04, R * 0.15], [h * 1.05, 0.002]], cap, 35);
+    for (let k = 0; k < 8; k++) { const a = k / 8 * Math.PI * 2; B.cyl('wheel', cap, 0.022, 0.026, h * 0.2, [h * 0.95, R * 0.29 * Math.cos(a), R * 0.29 * Math.sin(a)], [0, 0, -Math.PI / 2], 8); }
+  } else if (style === 'hubcap') lathe([[h * 0.66, R - 0.034], [h * 0.82, R * 0.78], [h * 0.74, R * 0.62], [h * 0.92, R * 0.34], [h * 0.98, R * 0.12], [h, 0.002]], face, 35);
   else {
     const at = (x, q, a) => V(x, q * Math.cos(a), q * Math.sin(a));
     const spoke = (a0, a1, w0, w1, x0, x1) => { // hub(a0) -> rim(a1), tapered, bevelled
@@ -147,6 +159,7 @@ function wheelGeo(B, o, seg = 36) {
 // u = distance from the nose (m). z = z0 + u.
 function carBody(B, c, s, far) {
   const L = s.length, wr = s.wheelRadius, z0 = -s.wheelBase / 2 - c.fo, Ra = c.arch, sill = c.sill;
+  const ap = c.archPow || 2, sp = v => Math.sign(v) * Math.abs(v) ** (2 / ap); // arch outline: superellipse
   const Wc = curve(c.W), ySc = curve(c.yS), yCc = curve(c.yC), roof = curve(c.roof), gwC = curve(c.gw), kS = curve(c.side || [[0, 0.925], [0.1, 0.975], [0.45, 1], [0.72, 0.988], [0.9, 0.95], [1, 0.9]]);
   const axles = [c.fo, c.fo + s.wheelBase], pT = c.topPow || 4;
   // rounded ends: quarter circle in plan (a = width pulled in over the last r metres), top edge drops, bottom tucks up
@@ -154,10 +167,10 @@ function carBody(B, c, s, far) {
   const W = u => Wc(u) * (1 - (c.noseR?.a || 0) * endK(c.noseR, u) - (c.tailR?.a || 0) * endK(c.tailR, L - u));
   const drop = u => (c.tailR?.drop || 0) * endK(c.tailR, L - u) + (c.noseR?.drop || 0) * endK(c.noseR, u);
   const yS = u => ySc(u) - drop(u), yC = u => yCc(u) - drop(u), creaseY = u => yS(u) - c.shoulder;
-  const yB = u => { let y = sill + (c.tailR?.tuck || 0) * smooth(L - 0.45, L, u); for (const a of axles) { const d = Math.abs(u - a); if (d < Ra) y = Math.max(y, wr + Math.sqrt(Ra * Ra - d * d)); } return Math.min(y, yS(u) - 0.05); };
+  const yB = u => { let y = sill + (c.tailR?.tuck || 0) * smooth(L - 0.45, L, u); for (const a of axles) { const d = Math.abs(u - a); if (d < Ra) y = Math.max(y, wr + (Ra ** ap - d ** ap) ** (1 / ap)); } return Math.min(y, yS(u) - 0.05); };
   const sideX = (y, u) => {
     let x = W(u) * kS(clamp((y - sill) / (yS(u) - sill)));
-    if (c.flare) for (const a of axles) { const d = Math.hypot(u - a, y - wr) - Ra; if (d > -0.02 && d < 0.14) x += c.flare * (1 - smooth(0.02, 0.14, d)); }
+    if (c.flare) for (const a of axles) { const d = (Math.abs(u - a) ** ap + Math.abs(y - wr) ** ap) ** (1 / ap) - Ra; if (d > -0.02 && d < 0.14) x += c.flare * (1 - smooth(0.02, 0.14, d)); }
     if (c.shoulder && !far) { const d = y - creaseY(u); x += 0.022 * (d < 0 ? clamp(1 + d / 0.07) : clamp(1 - d / 0.02)) * smooth(0.2, 0.6, u) * smooth(0.15, 0.55, L - u); }
     if (c.dent && !far) x -= c.dent(u, y);
     return x;
@@ -174,7 +187,7 @@ function carBody(B, c, s, far) {
   const zs = new Set(), add = u => { if (u >= 0 && u <= L) zs.add(Math.round(u * 1000) / 1000); };
   const step = far ? 0.6 : 0.17; for (let u = 0; u < L; u += step) add(u); add(L);
   if (!far) [0.015, 0.04, 0.08].forEach(u => { add(u); add(L - u); });
-  for (const a of axles) { const q = Math.asin(clamp((sill - wr) / Ra, -1, 1)), n = far ? 4 : 14; for (let i = 0; i <= n; i++) add(a - Ra * Math.cos(q + (Math.PI - 2 * q) * i / n)); if (!far) { add(a - Ra - 0.035); add(a + Ra + 0.035); } }
+  for (const a of axles) { const q = Math.asin(clamp((sill - wr) / Ra, -1, 1)), n = far ? 4 : 14; for (let i = 0; i <= n; i++) add(a - Ra * sp(Math.cos(q + (Math.PI - 2 * q) * i / n))); if (!far) { add(a - Ra - 0.035); add(a + Ra + 0.035); } }
   if (c.stations && !far) c.stations.forEach(add);
   if (!far) for (const [e, at] of [[c.noseR, d => d], [c.tailR, d => L - d]]) if (e) for (const f of [0.015, 0.09, 0.23, 0.43, 0.66, 1]) add(at(e.r * f));
   add(gF + 0.04); add(gR - 0.04); if (bed) { add(bed[0]); add(bed[1]); }
@@ -281,7 +294,7 @@ function carBody(B, c, s, far) {
       }
     },
     // thin dark shut line along a path on a surface. path points [a,b]; kind 'side' [u,y] (mirrored), 'top' [x,u], 'gh' [x,u]
-    seam(kind, path, width = 0.009, m = SEAM) {
+    seam(kind, path, width = 0.009, m = c.seamMat || SEAM) {
       const signs = [1, -1];
       for (const sg of signs) {
         const at = kind === 'side' ? (a, b) => V(sg * (sideX(b, a) + 0.004), b, z0 + a) : kind === 'top' ? (a, b) => V(sg * a, topY(a, b) + 0.005, z0 + b) : (a, b) => V(sg * a, ghTopY(a, b) + 0.005, z0 + b);
@@ -362,9 +375,9 @@ function carBody(B, c, s, far) {
   for (const a of axles) for (const sg of [1, -1]) {
     const q = Math.asin(clamp((sill - wr) / Ra, -1, 1)), n2 = 14, outer = [], inner = [], hub = [], lip = [], lip2 = [];
     for (let i = 0; i <= n2; i++) {
-      const th = q + (Math.PI - 2 * q) * i / n2, u = a - Ra * Math.cos(th), y = wr + Ra * Math.sin(th), x = sideX(y, u);
+      const th = q + (Math.PI - 2 * q) * i / n2, u = a - Ra * sp(Math.cos(th)), y = wr + Ra * sp(Math.sin(th)), x = sideX(y, u);
       outer.push(V(sg * (x - 0.004), y, z0 + u)); inner.push(V(sg * inX, y, z0 + u)); hub.push(V(sg * inX, sill, z0 + u));
-      const u2 = a - (Ra + 0.035) * Math.cos(th), y2 = wr + (Ra + 0.035) * Math.sin(th);
+      const u2 = a - (Ra + 0.035) * sp(Math.cos(th)), y2 = wr + (Ra + 0.035) * sp(Math.sin(th));
       lip.push(V(sg * (x + 0.012), y, z0 + u)); lip2.push(V(sg * (sideX(y2, u2) + 0.008), y2, z0 + u2));
     }
     for (const flip of [true, false]) { B.grid([inner, outer], () => ['trim', LINER], { flip }); B.grid([hub, inner], () => ['trim', LINER], { flip }); }
@@ -793,6 +806,107 @@ const CARS = {
       plate(B, 'CAMPUS 1', 0, 0.56, z0 - 0.125, -1);
     },
   },
+  // ---- FED truck: white crew-cab work pickup, black bumpers, steel wheels, headache rack and light bar
+  fedtruck: {
+    color: 0xf3f4f5, metal: 0.06, plate: 'FED 11', tw: 0.3, rim: 0.65, beacon: true,
+    wheel: { style: 'steel', face: M(0xc3c7cc, 0.38, 0.75), cap: M(0x8d9299, 0.4, 0.8) },
+    body: {
+      fo: 0.98, sill: 0.47, arch: 0.51, archPow: 3.2, topPow: 7, flare: 0.05, crease: 42, shoulder: 0.1, lip: null,
+      W: [[0, 0.91], [0.1, 0.985], [0.4, 1.01], [5.88, 1.005]],
+      noseR: { r: 0.2, a: 0.07, drop: 0.035 }, tailR: { r: 0.18, a: 0.045, drop: 0.02, tuck: 0.05 },
+      yS: [[0, 1.33], [0.15, 1.39], [1.0, 1.42], [1.75, 1.43], [4.0, 1.43], [5.88, 1.43]],
+      yC: [[0, 1.35], [0.2, 1.45], [1.0, 1.48], [1.75, 1.47], [5.88, 1.46]],
+      side: [[0, 0.935], [0.1, 0.975], [0.3, 0.992], [0.82, 0.996], [1, 0.952]],
+      gF: 1.62, wsTop: 2.3, rwTop: 3.78, gR: 3.9, win: [[1.9, 2.82], [2.95, 3.66]], tumble: 0.17,
+      roof: [[1.62, 1.46], [2.3, 2.01], [2.7, 2.06], [3.7, 2.04], [3.78, 2.02], [3.9, 1.47]],
+      gw: [[1.62, 0.9], [2.3, 0.94], [3.9, 0.95], [4.0, 0.95], [5.88, 0.95]],
+      bed: [3.98, 5.72], bedFloor: 0.95, rearSeat: 3.42, seamMat: M(0x62666c, 0.6), noseBulge: 0.025, tailBulge: 0.02, seatY: 1.1, wheelFwd: 0.44,
+    },
+    sw: { r: 0.205 }, // tow-style mirrors are built in detail()
+    detail(k, c) {
+      const { B, z0, L, wr } = k, zr = z0 + L;
+      // tall square face: black grille with a thick body-colour bar, stacked lamps with amber corners
+      k.patch(true, GLOSS, [[-0.62, 0.79], [0.62, 0.79], [0.66, 1.24], [-0.66, 1.24]]);
+      k.patch(true, LINER, [[-0.57, 0.82], [0.57, 0.82], [0.61, 1.21], [-0.61, 1.21]], 'trim', 0.004);
+      for (const y of [0.88, 0.95, 1.09, 1.16]) k.patch(true, BLACK, [[-0.57, y], [0.57, y], [0.57, y + 0.018], [-0.57, y + 0.018]], 'trim', 0.012, 10, 1);
+      k.patch(true, BLACK, [[-0.6, 1.005], [0.6, 1.005], [0.6, 1.055], [-0.6, 1.055]], 'trim', 0.02, 10, 1);
+      const e = k.sideX(1.12, 0.05);
+      k.wlamp(true, [[0.69, 0.97], [e + 0.2, 0.99], [e + 0.2, 1.23], [0.69, 1.23]], [
+        [[[0.72, 1.12], [e + 0.04, 1.12], [e + 0.04, 1.2], [0.72, 1.2]], HEAD],
+        [[[0.72, 1.0], [e - 0.02, 1.0], [e - 0.02, 1.085], [0.72, 1.085]], HEAD],
+        [[[e - 0.01, 1.01], [e + 0.17, 1.02], [e + 0.17, 1.09], [e - 0.01, 1.085]], AMBER],
+        [[[e + 0.07, 1.12], [e + 0.17, 1.12], [e + 0.17, 1.2], [e + 0.07, 1.2]], AMBER],
+      ]);
+      // black front bumper + lower valance
+      B.blob('trim', BLACK, [0, 0.66, z0 + 0.03], [1.015, 0.125, 0.17], 7, [0, 0, 0], 36, 10);
+      B.blob('trim', BLACK, [0, 0.49, z0 + 0.1], [0.86, 0.09, 0.14], 5, [0, 0, 0], 28, 8);
+      k.patch(true, LINER, [[-0.42, 0.45], [0.42, 0.45], [0.46, 0.52], [-0.46, 0.52]], 'trim', 0.09);
+      for (const sg of [1, -1]) { B.blob('lamp', HEAD, [sg * 0.76, 0.66, z0 - 0.135], [0.085, 0.033, 0.015], 4); B.box('trim', GUN, 0.07, 0.06, 0.05, [sg * 0.45, 0.58, z0 - 0.13]); }
+      // big upright black mirrors on stalks
+      for (const sg of [1, -1]) {
+        const x = sg * 1.19, z = z0 + 1.9;
+        B.tube('trim', BLACK, [[sg * 0.93, 1.47, z - 0.06], [sg * 1.08, 1.45, z], [x, 1.5, z]], 0.042, 8, 6);
+        B.blob('trim', BLACK, [x, 1.64, z], [0.14, 0.17, 0.075], 6, [0, -sg * 0.12, 0], 20, 12);
+        B.blob('trim', CHROME, [x, 1.645, z + 0.07], [0.11, 0.135, 0.01], 5, [0, -sg * 0.12, 0], 14, 8);
+        B.box('lamp', AMBER, 0.15, 0.016, 0.008, [x, 1.53, z - 0.078], [0, -sg * 0.12, 0]);
+      }
+      // running boards with treads, mud flaps behind all four wheels
+      for (const sg of [1, -1]) {
+        B.blob('trim', BLACK, [sg * 1.035, 0.44, z0 + 2.75], [0.115, 0.038, 1.17], 8, [0, 0, 0], 20, 8);
+        for (const u of [2.28, 3.3]) B.box('trim', GUN, 0.15, 0.012, 0.7, [sg * 1.05, 0.48, z0 + u]);
+        for (const u of [1.9, 2.75, 3.6]) B.box('trim', BLACK, 0.18, 0.04, 0.08, [sg * 0.93, 0.45, z0 + u]);
+        for (const a of k.axles) B.box('trim', RUBBER, 0.33, 0.4, 0.025, [sg * 0.87, 0.42, z0 + a + k.Ra + 0.035]);
+      }
+      // pressed creases over the square arches, and along the lower doors
+      const sp = v => Math.sign(v) * Math.abs(v) ** (2 / 3.2);
+      for (const a of k.axles) for (const sg of [1, -1]) {
+        const pts = [];
+        for (let i = 0; i <= 24; i++) { const th = 0.16 + (Math.PI - 0.32) * i / 24, u = a - (k.Ra + 0.085) * sp(Math.cos(th)), y = wr + (k.Ra + 0.085) * sp(Math.sin(th)); pts.push([sg * (k.sideX(y, u) - 0.003), y, z0 + u]); }
+        B.tube('paint', PAINT, pts, 0.013, 6, 36);
+      }
+      for (const sg of [1, -1]) B.tube('paint', PAINT, [1.62, 2.4, 3.2, 3.85].map(u => [sg * (k.sideX(0.68, u) - 0.004), 0.68, z0 + u]), 0.012, 6, 12);
+      // doors (long front, shorter rear), black handles, fuel door on the left
+      door(k, 1.76, 2.87); door(k, 2.89, 3.82); handles(k, [2.66, 3.6], 1.28, BLACK);
+      hoodLines(k, 0.2, 1.55);
+      k.seam('side', [[3.94, 0.52], [3.94, 1.42]]);
+      for (const [a, b] of [[[5.02, 1.12], [5.2, 1.12]], [[5.2, 1.12], [5.2, 1.3]], [[5.2, 1.3], [5.02, 1.3]], [[5.02, 1.3], [5.02, 1.12]]]) { const x = u => -(k.sideX(u[1], u[0]) + 0.004); B.tube('trim', SEAM, [[x(a), a[1], z0 + a[0]], [x(b), b[1], z0 + b[0]]], 0.005, 5, 2); }
+      // tail: upright lamps, tailgate, black step bumper with hitch
+      k.wlamp(false, [[0.8, 0.95], [1.02, 0.95], [1.02, 1.37], [0.8, 1.37]], [[[[0.84, 0.99], [0.99, 0.99], [0.99, 1.13], [0.84, 1.13]], TAIL], [[[0.84, 1.18], [0.99, 1.18], [0.99, 1.33], [0.84, 1.33]], TAIL]], GLOSS);
+      k.patch(false, BLACK, [[-0.18, 1.22], [0.18, 1.22], [0.18, 1.29], [-0.18, 1.29]], 'trim', 0.012, 4, 1);
+      k.patch(false, SEAM, [[-0.77, 0.87], [0.77, 0.87], [0.77, 0.882], [-0.77, 0.882]], 'trim', 0.002, 8, 1);
+      for (const x of [-0.78, 0.77]) k.patch(false, SEAM, [[x, 0.87], [x + 0.012, 0.87], [x + 0.012, 1.39], [x, 1.39]], 'trim', 0.002, 1, 4);
+      B.blob('trim', BLACK, [0, 0.66, zr + 0.02], [1.0, 0.11, 0.13], 7, [0, 0, 0], 36, 10);
+      B.box('trim', GUN, 0.7, 0.012, 0.13, [0, 0.775, zr + 0.06]);
+      B.box('trim', BLACK, 0.11, 0.09, 0.16, [0, 0.49, zr + 0.04]); B.blob('trim', CHROME, [0, 0.55, zr + 0.12], [0.032, 0.032, 0.032], 2);
+      exhaust(B, 0.68, 0.46, zr - 0.02, 0.05);
+      // headache rack behind the cab: two posts, cross bars, braces down to the bed rails
+      const bar = (a, b, r = 0.032) => B.tube('trim', BLACK, [a, b], r, 8, 2), za = z0 + 4.04;
+      for (const sg of [1, -1]) {
+        bar([sg * 0.96, 1.44, za], [sg * 0.86, 2.14, za], 0.042);
+        bar([sg * 0.875, 2.04, za], [sg * 0.97, 1.47, z0 + 4.72], 0.028);
+        B.box('trim', BLACK, 0.09, 0.05, 0.3, [sg * 0.965, 1.47, za + 0.08]);
+      }
+      bar([-0.86, 2.14, za], [0.86, 2.14, za], 0.038);
+      bar([-0.89, 1.9, za], [0.89, 1.9, za], 0.026);
+      for (let i = -5; i <= 5; i++) bar([i * 0.14, 1.47, za], [i * 0.14, 1.9, za], 0.011);
+      bar([-0.95, 1.5, za], [0.95, 1.5, za], 0.024);
+      // low light bar on a short mount: clear outer lenses, amber inner, flashed with L
+      const by = 2.215, bz = za - 0.1;
+      for (const sg of [1, -1]) B.box('trim', BLACK, 0.06, 0.06, 0.16, [sg * 0.45, 2.17, za - 0.05]);
+      B.box('trim', BLACK, 1.14, 0.028, 0.23, [0, by - 0.035, bz]);
+      for (const [sg, type] of [[-1, 4], [1, 5]]) {
+        const amber = { ...M(0xf08c0c, 0.15, 0.1), l: type }, clear = { ...M(0xdfe6ea, 0.08, 0.35), l: type };
+        B.blob('lamp', amber, [sg * 0.15, by + 0.015, bz], [0.135, 0.045, 0.11], 5, [0, 0, 0], 16, 8);
+        B.blob('lamp', clear, [sg * 0.43, by + 0.015, bz], [0.16, 0.048, 0.115], 3.5, [0, 0, 0], 14, 8);
+      }
+      B.box('trim', BLACK, 0.035, 0.085, 0.235, [0, by, bz]);
+      B.box('lamp', TAIL, 0.24, 0.028, 0.02, [0, 1.985, z0 + 3.83]);
+      plate(B, 'FED 11', 0, 1.02, zr + 0.022, 1);
+      plate(B, 'FED 11', 0, 0.66, z0 - 0.15, -1);
+      // side surface the door decals are laid on
+      c.decalX = (y, u) => k.sideX(y, u); c.decalZ0 = z0;
+    },
+  },
 };
 
 // ---------------------------------------------------------------- golf cart, moped, e-scooter (built from parts)
@@ -911,13 +1025,68 @@ const OTHERS = {
   },
 };
 
+// ---------------------------------------------------------------- FED truck door livery (drawn here, no image files)
+const decalFns = {};
+let fedMat = null, fedGeo = null;
+function fedCanvas() {
+  const cv = document.createElement('canvas'); cv.width = 2048; cv.height = 512; // = 1.48 m x 0.37 m on the door
+  const g = cv.getContext('2d'), INKC = '#14161a';
+  const slab = '"Roboto Slab", "Zilla Slab", Rockwell, "Rockwell Nova", Georgia, serif', sans = 'Barlow, "Segoe UI", Arial, sans-serif';
+  // shield: dark, red maple leaf over two white waves
+  const shield = () => { g.beginPath(); g.moveTo(10, 62); g.lineTo(326, 62); g.lineTo(326, 312); g.quadraticCurveTo(312, 420, 168, 488); g.quadraticCurveTo(24, 420, 10, 312); g.closePath(); };
+  shield(); g.fillStyle = INKC; g.fill(); g.save(); shield(); g.clip();
+  const leaf = [[0, -100], [20, -60], [42, -71], [33, -20], [62, -48], [70, -30], [99, -36], [86, 6], [97, 13], [48, 54], [54, 75], [5, 67], [6, 108]];
+  g.save(); g.translate(188, 196); g.rotate(0.06); g.beginPath();
+  for (const [i, [x, y]] of [...leaf, ...leaf.slice().reverse().map(([x, y]) => [-x, y])].entries()) g[i ? 'lineTo' : 'moveTo'](x * 1.3, y * 1.3);
+  g.closePath(); g.fillStyle = '#d6101f'; g.strokeStyle = '#fff'; g.lineWidth = 9; g.stroke(); g.fill(); g.restore();
+  g.strokeStyle = '#fff'; g.lineWidth = 25;
+  for (const y of [358, 412]) { g.beginPath(); g.moveTo(-10, y); g.bezierCurveTo(80, y - 44, 150, y - 30, 196, y - 6); g.bezierCurveTo(248, y + 20, 290, y - 6, 345, y - 40); g.stroke(); }
+  g.restore();
+  g.fillStyle = INKC; g.textBaseline = 'alphabetic';
+  const fit = (text, x, y, w) => { g.save(); g.translate(x, y); g.scale(w / g.measureText(text).width, 1); g.fillText(text, 0, 0); g.restore(); };
+  g.font = `700 252px ${slab}`; fit('Carleton', 388, 260, 1085);
+  g.font = `600 158px ${slab}`; fit('University', 394, 445, 770);
+  g.fillRect(1548, 70, 9, 410); // thin bar
+  g.font = `600 90px ${sans}`;
+  ['Faculty of', 'Engineering', 'and Design'].forEach((t, i) => fit(t, 1625, 172 + i * 116, g.measureText(t).width * Math.min(1, 415 / g.measureText('Engineering').width)));
+  return cv;
+}
+function fedDecals(parent, s, ctx) {
+  const c = decalFns[s.id]; if (!c) return;
+  if (!fedMat) {
+    const map = new T.CanvasTexture(fedCanvas()); map.colorSpace = T.SRGBColorSpace;
+    map.anisotropy = ctx?.renderer?.capabilities?.getMaxAnisotropy?.() || 8;
+    fedMat = new T.MeshStandardMaterial({ map, transparent: true, alphaTest: 0.04, depthWrite: false, roughness: 0.38, metalness: 0, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+    const pos = [], uv = [], nrm = [], Y0 = 0.845, Y1 = 1.215, W = 1.48;
+    // a strip of canvas columns [t0, t1] laid on one side from u0 (reader's left) to u1
+    const strip = (sg, t0, t1, u0, u1) => {
+      const nx = Math.max(2, Math.ceil(Math.abs(u1 - u0) / 0.07)), ny = 6;
+      const P = (i, j) => { const u = mix(u0, u1, i / nx), y = mix(Y0, Y1, j / ny); return { p: [sg * (c.decalX(y, u) + 0.011), y, c.decalZ0 + u], t: [mix(t0, t1, i / nx), j / ny] }; };
+      for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) {
+        const q = [P(i, j), P(i + 1, j), P(i + 1, j + 1), P(i, j + 1)];
+        for (const n of [0, 1, 2, 0, 2, 3]) { pos.push(...q[n].p); uv.push(...q[n].t); nrm.push(sg, 0, 0); }
+      }
+    };
+    // left side (seen from -x the front of the truck is on the reader's left): one piece, as in the photo
+    strip(-1, 0, 1, 1.8, 1.8 + W);
+    // right side (front is on the reader's right): wordmark on the front door, faculty name + bar on the rear door
+    const U = 1.8 + 0.73 * W;
+    strip(1, 0, 0.73, U, 1.8);
+    strip(1, 0.785, 1, U + 0.09 + 0.215 * W, U + 0.09);
+    strip(1, 0.745, 0.775, U + 0.083, U + 0.041);
+    fedGeo = new T.BufferGeometry();
+    fedGeo.setAttribute('position', new T.Float32BufferAttribute(pos, 3)); fedGeo.setAttribute('uv', new T.Float32BufferAttribute(uv, 2)); fedGeo.setAttribute('normal', new T.Float32BufferAttribute(nrm, 3));
+  }
+  const m = new T.Mesh(fedGeo, fedMat); m.name = 'fed-livery'; m.receiveShadow = true; m.renderOrder = 1; parent.add(m);
+}
+
 // ---------------------------------------------------------------- materials
 function patch(mat, lampU) {
   mat.onBeforeCompile = sh => {
-    if (lampU) { sh.uniforms.uBrake = lampU.brake; sh.uniforms.uLights = lampU.lights; }
+    if (lampU) { sh.uniforms.uBrake = lampU.brake; sh.uniforms.uLights = lampU.lights; sh.uniforms.uBar = lampU.bar; }
     sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec3 surf; attribute float lamp; varying vec3 vSurf; varying vec3 vObj; varying float vLamp;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvSurf = surf; vObj = position; vLamp = lamp;');
-    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vSurf; varying vec3 vObj; varying float vLamp; uniform float uBrake; uniform float uLights;')
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vSurf; varying vec3 vObj; varying float vLamp; uniform float uBrake; uniform float uLights; uniform vec2 uBar;')
       .replace('#include <color_fragment>', `#include <color_fragment>
       if (vSurf.z > 0.5) { // carbon weave, fading out with distance
         vec2 w = vec2(vObj.x + vObj.z * 0.35, vObj.y + vObj.z) * 85.0;
@@ -928,7 +1097,7 @@ function patch(mat, lampU) {
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = vSurf.x;')
       .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = vSurf.y * metalness;')
       .replace('#include <emissivemap_fragment>', lampU ? `#include <emissivemap_fragment>
-      { float g = vLamp < -0.5 ? 0.0 : vLamp < 0.5 ? 0.12 + uLights * 2.6 : vLamp < 1.5 ? 0.22 + uLights * 0.5 + uBrake * 3.0 : vLamp < 2.5 ? 0.12 : 0.9;
+      { float g = vLamp < -0.5 ? 0.0 : vLamp < 0.5 ? 0.12 + uLights * 2.6 : vLamp < 1.5 ? 0.22 + uLights * 0.5 + uBrake * 3.0 : vLamp < 2.5 ? 0.12 : vLamp < 3.5 ? 0.9 : vLamp < 4.5 ? 0.12 + uBar.x : 0.12 + uBar.y; // 4, 5 = roof light bar halves
         totalEmissiveRadiance += diffuseColor.rgb * g; }` : '#include <emissivemap_fragment>');
   };
   mat.customProgramCacheKey = () => lampU ? 'veh-lamp' : 'veh-trim';
@@ -945,7 +1114,7 @@ function buildNear(s) {
   if (car) {
     const c = { ...car.body, tw: car.tw, rim: car.rim };
     const k = carBody(B, c, s, false); k.c = c;
-    car.detail(k, c); mirrors(k, c, car.mirror[0], car.mirror[1], car.mirror[2], car.mirror[3]); wipers(k, c);
+    car.detail(k, c); if (c.decalX) decalFns[s.id] = c; if (car.mirror) mirrors(k, c, car.mirror[0], car.mirror[1], car.mirror[2], car.mirror[3]); wipers(k, c);
     steering(B, car.sw.r, car.sw.spokes || 3, car.sw.flat);
     sw = { pos: c.wheelPos, tilt: -0.32 };
   } else {
@@ -1008,7 +1177,7 @@ export function makeVehicle(id, THREE, ctx, { color } = {}) {
     ? new T.MeshStandardMaterial({ color, roughness: 0.32, metalness: o.metal * 0.3 })
     : new T.MeshPhysicalMaterial({ color, roughness: 0.34, metalness: refl ? o.metal : o.metal * 0.3, clearcoat: 1, clearcoatRoughness: 0.06 }));
   const glass = mat('glass' + refl, () => new T.MeshStandardMaterial({ color: 0x223140, roughness: 0.04, metalness: refl ? 0.6 : 0.1, transparent: true, opacity: 0.42, depthWrite: false, envMapIntensity: 1.8 }));
-  const lampU = { brake: { value: 0 }, lights: { value: 0 } };
+  const lampU = { brake: { value: 0 }, lights: { value: 0 }, bar: { value: new T.Vector2() } };
   const lampMat = patch(new T.MeshStandardMaterial({ vertexColors: true, metalness: refl ? 1 : 0.35, roughness: 0.2 }), lampU);
 
   const group = new T.Group(); group.name = 'veh-' + s.id;
@@ -1037,9 +1206,22 @@ export function makeVehicle(id, THREE, ctx, { color } = {}) {
   } else steeringWheel = mesh(g.sw, trim, false, holder);
   steeringWheel.userData.ratio = 5;
 
+  if (s.id === 'fedtruck' && FED_LIVERY && typeof document !== 'undefined') fedDecals(near, s, ctx);
+
+  // roof light bar: the two halves double-flash in turn
+  let beacon = null;
+  if (o.beacon) {
+    let on = false; const lm = near.children.find(x => x.material === lampMat);
+    lm.onBeforeRender = () => {
+      const p = performance.now() / 1000 % 0.9, flash = q => on && q >= 0 && q < 0.45 && q % 0.2 < 0.11 ? 3.2 : 0;
+      lampU.bar.value.set(flash(p), flash(p - 0.45));
+    };
+    beacon = v => { if (v !== undefined) on = !!v; else on = !on; if (!on) lampU.bar.value.set(0, 0); return on; };
+  }
+
   let far = null;
   return {
-    group, wheels, steeringWheel, tris: g.tris,
+    group, wheels, steeringWheel, tris: g.tris, beacon,
     setBrake(b) { lampU.brake.value = b ? 1 : 0; },
     setLights(b) { lampU.lights.value = b ? 1 : 0; },
     setLOD(l) {

@@ -101,3 +101,9 @@ Orchestrator lessons: (1) the 1-2 s freezes were my own dynamic-resolution code:
 resolution behind the loading screen; (2) measure frame time only when no agent uses the GPU, and take the best of many runs;
 (3) draw order was free speed: ground last cut 30 -> 22 ms; (4) 40 % of load time was point-in-polygon without a bounding box;
 (5) plain `node --check` misses errors in ES modules: use tools/check.sh; (6) average fps hides freezes: log every frame over 60 ms.
+
+## Round 9 (2026-12-24): levels, smooth paths and kerbs, P16, usable buses, train loop, FED truck
+Grades: A3 A · A6 A · A7 A- · A15 A · A16 A (details in docs/team/).
+Orchestrator lessons: (1) the user's memory of the place beats inferred geometry: ask how a walk goes, then check it against the
+lidar surface model; (2) building height is measured from the lowest ground under it, so a roof needs roof minus base, not roof
+minus plaza (an agent's 13.2 m was really 15.7 m); (3) keep the merged-build walks as a script (tools/walk.js) and rerun them.

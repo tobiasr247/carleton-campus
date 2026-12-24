@@ -1,4 +1,4 @@
-// A7: east/south landmarks - Nicol, Richcraft, Canal, Nideyinan (unicentre), Mackenzie, Minto CASE, P16 parkade, site walks.
+// A7: east/south landmarks - Nicol, Richcraft, Canal, Nideyinan (unicentre), Mackenzie, Minto CASE, P16 garage + ramp, Herzberg terrace, site walks.
 // Built on the real OSM footprints. Everything goes into a few vertex-coloured meshes (one per material): real recessed
 // windows, frames, fins and slab edges are geometry; brick / concrete / limestone / panel grain comes from src/materials.js.
 import * as THREE from 'three';
@@ -220,7 +220,7 @@ function buildBuilding(b, spec, env) {
     // buildings.js adds a solid footprint collider for every building, claimed or not: drop it, the passage code adds the real ones
     const ps = colliders.polys; for (let i = ps.length - 1; i >= 0; i--) if (ps[i].ring === b.outer) ps.splice(i, 1);
     const [ax, az] = PS.a, [bx, bz] = PS.b, L = Math.hypot(bx - ax, bz - az), ux = (bx - ax) / L, uz = (bz - az) / L;
-    pf = { hall: PS.hall, ax, az, L, ux, uz, nx: -uz, nz: ux, half: PS.half, yP: PS.yP ?? base, soffit: (PS.yP ?? base) - base + PS.clear };
+    pf = { ax, az, L, ux, uz, nx: -uz, nz: ux, half: PS.half, yP: PS.yP ?? base, soffit: (PS.yP ?? base) - base + PS.clear };
     ctx2.pass = pf;
   }
   const uv = (pt) => [(pt[0] - pf.ax) * pf.ux + (pt[1] - pf.az) * pf.uz, (pt[0] - pf.ax) * pf.nx + (pt[1] - pf.az) * pf.nz];
@@ -241,14 +241,16 @@ function buildBuilding(b, spec, env) {
       clip(v0, v1, -pf.half, pf.half); clip(u0, u1, -3, pf.L + 3);
       if (t1 - t0 > 0.02 && (t1 - t0) * e.len > 0.5) segs = [[0, t0, false], [t0, t1, true], [t1, 1, false]];
     }
-    for (const [ta, tb, cut] of segs) {
+    const OL = spec.openLow?.edge === e.i ? spec.openLow : null;
+    if (OL) segs = segs.flatMap(([a, b, c]) => c ? [[a, b, c]] : [[a, OL.t0, false], [OL.t0, OL.t1, false, true], [OL.t1, b, false]].map(([p, q, r, l]) => [Math.max(a, p), Math.min(b, q), r, l]).filter(([p, q]) => q > p));
+    for (const [ta, tb, cut, low] of segs) {
       const len = e.len * (tb - ta); if (len < 0.05) continue;
       const se = { i: e.i, p: [e.p[0] + e.dx * ta, e.p[1] + e.dz * ta], q: [e.p[0] + e.dx * tb, e.p[1] + e.dz * tb], dx: e.dx * (tb - ta), dz: e.dz * (tb - ta), len };
-      const F = frame(se.p, se.q, e.n), yMin = cut ? base + pf.soffit : base, yMax = base + e.h;
+      const F = frame(se.p, se.q, e.n), yMin = cut ? base + pf.soffit : low ? Math.max(base, OL.y) : base, yMax = base + e.h;
       const run = { e, F, base, fh, yMin, yMax, cut };
       runs.push(run);
       for (const [lo, hi, style] of spec.layers(e, ctx2)) STYLE[style]({ ...run, lo, hi: Math.min(hi, Math.ceil(e.h / fh - 0.01)) });
-      if (cut) continue;
+      if (cut || low) continue;
       // plinth/skirt: from ~1 m below base down to the lowest ground along this edge (shows on the downhill side)
       let gmin = base;
       for (let k = 0; k <= 6; k++) { const t = k / 6, o = F.P(len * t, 0, 0.6); gmin = Math.min(gmin, terrain.heightAt(...[F.P(len * t, 0)[0], F.P(len * t, 0)[2]]), terrain.heightAt(o[0], o[2])); }
@@ -366,9 +368,9 @@ function stripeTex() {
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
 }
 function buildPassage(pf, ring, base, terrain, colliders, H, floors) {
-  const { ax, az, ux, uz, nx, nz, half, yP, soffit, L, hall } = pf;
+  const { ax, az, ux, uz, nx, nz, half, yP, soffit, L } = pf;
   const P = (u, v) => [ax + ux * u + nx * v, az + uz * u + nz * v];
-  const uOf = (p) => (p[0] - ax) * ux + (p[1] - az) * uz, vOf = (p) => (p[0] - ax) * nx + (p[1] - az) * nz;
+  const vOf = (p) => (p[0] - ax) * nx + (p[1] - az) * nz;
   // interior extent along u: where the corridor centreline is inside the footprint
   let u0 = null, u1 = null;
   for (let u = -3; u <= L + 3; u += 0.25) if (pointIn(ring, ...P(u, 0))) { if (u0 === null) u0 = u; u1 = u; }
@@ -379,96 +381,173 @@ function buildPassage(pf, ring, base, terrain, colliders, H, floors) {
   const bx = (k, w, h, d, u, v, y, hex) => { const [x, z] = P(u, v); box(k, w, h, d, x, y, z, rot, hex, true); };
   const rect = (k, a0, a1, b0, b1, y, hex, down = false) => quad(k, at(a0, b0, y), at(a1, b0, y), at(a1, b1, y), at(a0, b1, y), hex, [0, down ? -1 : 1, 0]);
   const wall = (k, a0, a1, v, y0, y1, hex, facing) => quad(k, at(a0, v, y0), at(a1, v, y0), at(a1, v, y1), at(a0, v, y1), hex, [nx * facing, 0, nz * facing]);
-  // road + sidewalks, only a few cm above the graded terrain so wheels and feet stay on it (no kerbs across the P16 drive-in)
+  // road + sidewalks, only a few cm above the graded terrain so wheels and feet stay on it 
   rect('decal', u0, u1, -4.2, 4.2, yP + 0.045, 0x808286);
   rect('decal', u0, u1, -half, -4.2, yP + 0.06, 0xe8e6e0); rect('decal', u0, u1, 4.2, half, yP + 0.06, 0xe8e6e0);
   for (const v of [-4.2, 4.2]) rect('flat', u0, u1, v - 0.08, v + 0.08, yP + 0.066, 0xc9c6bc);
-  // side walls (concrete) and soffit; the +v wall is open where the garage hall begins
-  wall('concrete', u0, u1, -half, yP, ceil, 0x9a978f, 1);
-  if (hall) for (const [a, b, y0] of [[u0, hall.o0, yP], [hall.o1, u1, yP], [hall.o0, hall.o1, yP + hall.oh]]) wall('concrete', a, b, half, y0, ceil, 0x9a978f, -1);
-  else wall('concrete', u0, u1, half, yP, ceil, 0x9a978f, -1);
+  // side walls (concrete) and soffit
+  wall('concrete', u0 + 1.15, u1, -half, yP, ceil, 0x9a978f, 1); // stops at the facade: the P16 east flight starts beside it
+  wall('concrete', u0, u1, half, yP, ceil, 0x9a978f, -1);
   rect('concrete', u0, u1, -half, half, ceil - 0.02, 0xb9c0c6, true);
   // light strips on the soffit + piers along the walls
   for (let u = u0 + 2; u < u1 - 1; u += 4) for (const v of [-2.6, 2.6]) bx('lamp', 2.0, 0.08, 0.5, u, v, ceil - 0.12, 0xfff3d0);
-  for (let u = u0 + 3; u < u1 - 1; u += 8) for (const sgn of [-1, 1]) {
-    if (sgn > 0 && hall && u > hall.o0 - 1 && u < hall.o1 + 1) continue;
-    bx('concrete', 0.7, ceil - yP, 0.5, u, sgn * (half - 0.25), yP, 0x8b887f);
-  }
+  for (let u = u0 + 3; u < u1 - 1; u += 8) for (const sgn of [-1, 1]) bx('concrete', 0.7, ceil - yP, 0.5, u, sgn * (half - 0.25), yP, 0x8b887f);
   // colliders: two solid side blocks (outside the corridor, floor to soffit) + the mass above the opening
   const clipHalf = (sgn) => clipBy(ring, (p) => sgn * vOf(p) - half);
   const yTop = ceil + 0.5;
   const addRing = (r, lo, hi) => { if (r.length > 2) colliders.addPolygon(r, lo, hi); };
-  addRing(clipHalf(-1), base - 1.2, yTop);
-  if (!hall) addRing(clipHalf(1), base - 1.2, yTop);
-  else {
-    const sideB = clipHalf(1);
-    addRing(clipBy(sideB, (p) => hall.u0 - uOf(p)), base - 1.2, yTop);
-    addRing(clipBy(sideB, (p) => uOf(p) - hall.u1), base - 1.2, yTop);
-    addRing(clipBy(clipBy(clipBy(sideB, (p) => vOf(p) - hall.v1), (p) => uOf(p) - hall.u0), (p) => hall.u1 - uOf(p)), base - 1.2, yTop);
-    for (const [a, b] of [[hall.u0, hall.o0], [hall.o1, hall.u1]]) addRing([P(a, half - 0.15), P(b, half - 0.15), P(b, half + 0.5), P(a, half + 0.5)], base - 1.2, yTop);
+  addRing(clipHalf(1), base - 1.2, yTop);
+  { // the NW block holds the P16 garage in its foot: solid all round it below the garage ceiling, solid everywhere above
+    const A = clipHalf(-1), S = (p) => P16.sv(p)[0], V = (p) => P16.sv(p)[1], G = P16;
+    addRing(A, G.yC + 0.05, yTop);
+    addRing(clipBy(A, (p) => G.h0 - S(p)), G.yG - 1, G.yC + 0.1);
+    addRing(clipBy(A, (p) => S(p) - G.h1), G.yG - 1, G.yC + 0.1);
+    addRing(clipBy(clipBy(clipBy(A, (p) => V(p) - G.hv), (p) => S(p) - G.h0), (p) => G.h1 - S(p)), G.yG - 1, G.yC + 0.1);
   }
   colliders.addPolygon(ring, ceil - 0.1, base + H + 1);
   ring.passageDone = true;
   // shadow casters: the mass above the passage and the solid blocks either side of it
   caster(ring, ceil + 0.3, base + H - 0.3);
   caster(clipBy(ring, (p) => -vOf(p) - half - 0.3), base - 1, ceil + 0.4);
-  caster(clipBy(ring, (p) => vOf(p) - (hall ? hall.v1 : half) - 0.3), base - 1, ceil + 0.4);
-  if (hall) buildHall(pf, { P, at, bx, rect, wall, colliders, floors, rot });
-}
-
-// P16: low garage hall off the passage: columns, pale soffit, ceiling lights, height bar, sign, painted bays, parked cars
-function buildHall(pf, k) {
-  const { P, at, bx, rect, wall, colliders, floors, rot } = k, hall = pf.hall, half = pf.half, yP = pf.yP;
-  const { u0, u1, v1, o0, o1, h, bay0, bayW, bayV } = hall, v0 = half, fy = yP + 0.06, aloAbs = yP - 0.4, ahiAbs = yP + 1.7;
-  rect('decal', u0, u1, v0, v1, fy, 0x8d8c88);
-  rect('concrete', u0, u1, v0, v1, yP + h, 0xb9c0c6, true);
-  wall('concrete', u0, u1, v1, yP, yP + h, 0xa8a59d, -1);
-  for (const [u, s] of [[u0, 1], [u1, -1]]) quad('concrete', at(u, v0, yP), at(u, v1, yP), at(u, v1, yP + h), at(u, v0, yP + h), 0xa8a59d, [pf.ux * s, 0, pf.uz * s]);
-  // columns on the bay line + a beam; piers at the opening
-  const nb = Math.floor((u1 - bay0) / bayW);
-  for (let i = 0; i <= nb; i += 3) { const u = bay0 + i * bayW; bx('concrete', 0.55, h, 0.55, u, bayV - 0.35, yP, 0xc2bfb6); const [x, z] = P(u, bayV - 0.35); colliders.addCircle(x, z, 0.42); }
-  bx('concrete', u1 - u0, 0.4, 0.5, (u0 + u1) / 2, bayV - 0.35, yP + h - 0.4, 0xc2bfb6);
-  for (const u of [o0, o1]) bx('concrete', 0.7, hall.oh, 0.7, u, v0 + 0.35, yP, 0xc2bfb6);
-  for (let u = u0 + 2.5; u < u1 - 1; u += 4.5) for (const v of [v0 + 3.2, bayV + 2.6]) bx('lamp', 2.2, 0.08, 0.4, u, v, yP + h - 0.12, 0xfff3d0);
-  // painted bays
-  for (let i = 0; i <= nb; i++) rect('flat', bay0 + i * bayW - 0.06, bay0 + i * bayW + 0.06, bayV, v1 - 0.1, fy + 0.012, 0xe9e6da);
-  rect('flat', bay0 - 0.06, bay0 + nb * bayW + 0.06, bayV - 0.06, bayV + 0.06, fy + 0.012, 0xe9e6da);
-  for (const u of [(o0 + o1) / 2 - 2, (o0 + o1) / 2 + 2]) rect('flat', u - 0.1, u + 0.1, v0 + 1.2, v0 + 4.2, fy + 0.012, 0xe2b814); // aisle arrows' stems
-  // parked cars (nose to the back wall), colliders as boxes
-  for (const [i, col] of [[0, 0x2d3f5e], [1, 0xb9bdc0], [3, 0x7a2a2a], [4, 0x2d3f5e], [6, 0x1c1d1f], [8, 0xb9bdc0]]) {
-    if (i >= nb) continue;
-    const u = bay0 + (i + 0.5) * bayW, v = bayV + 2.75 + (i % 2 ? 0.1 : -0.05);
-    bx('flat', 1.8, 0.5, 4.3, u, v, fy + 0.3, col);
-    // tapered glasshouse + roof, four wheels
-    const c4 = (du, dv, y) => at(u + du, v + dv, y), y0 = fy + 0.8, y1 = fy + 1.36;
-    const lo = [[-0.86, -1.35], [0.86, -1.35], [0.86, 1.05], [-0.86, 1.05]], hi = [[-0.7, -0.95], [0.7, -0.95], [0.7, 0.45], [-0.7, 0.45]];
-    for (let s = 0; s < 4; s++) {
-      const p = lo[s], q = lo[(s + 1) % 4], r = hi[(s + 1) % 4], w = hi[s], mu = (p[0] + q[0]) / 2, mv = (p[1] + q[1]) / 2, l = Math.hypot(mu, mv);
-      quad('glass', c4(p[0], p[1], y0), c4(q[0], q[1], y0), c4(r[0], r[1], y1), c4(w[0], w[1], y1), 0x55646e, [(pf.ux * mu + pf.nx * mv) / l, 0, (pf.uz * mu + pf.nz * mv) / l]);
-    }
-    quad('flat', ...hi.map(([du, dv]) => c4(du, dv, y1)), col, [0, 1, 0]);
-    for (const du of [-0.82, 0.82]) for (const dv of [-1.4, 1.4]) {
-      const g = new THREE.CylinderGeometry(0.32, 0.32, 0.24, 10); g.rotateZ(Math.PI / 2); g.rotateY(rot); g.translate(...at(u + du, v + dv, fy + 0.32)); addGeo('flat', g, 0x141517);
-    }
-    colliders.addPolygon([P(u - 0.95, v - 2.2), P(u + 0.95, v - 2.2), P(u + 0.95, v + 2.2), P(u - 0.95, v + 2.2)], aloAbs, ahiAbs);
-  }
-  // height bar across the entry (2.45 m clear) with black bands
-  for (const u of [o0 + 0.3, o1 - 0.3]) { bx('flat', 0.22, 2.75, 0.22, u, v0 + 1.0, yP, 0xd9b11a); const [x, z] = P(u, v0 + 1.0); colliders.addCircle(x, z, 0.16); }
-  for (let u = o0 + 0.41, i = 0; u < o1 - 0.42; u += 0.4, i++) { const l = Math.min(0.4, o1 - 0.41 - u); bx('flat', l, 0.2, 0.12, u + l / 2, v0 + 1.0, yP + 2.51, i % 2 ? 0x1b1b1b : 0xe2b814); }
-  // signs (plain sans): P16 over the opening facing the road, a plate by the bar, an interior bay sign
-  const nf = [-pf.nx, -pf.nz], face_ = Math.atan2(nf[0], nf[1]);
-  const sp = P((o0 + o1) / 2, half - 0.06);
-  SIGNS.push({ x: sp[0], z: sp[1], y: yP, lift: 3.55, w: 5.4, h: 0.95, ang: face_, text: 'P16 Parking', bg: '#0c4a8a', fg: '#ffffff', size: 78, mount: true });
-  const bp = P((o0 + o1) / 2, v0 + 0.92);
-  SIGNS.push({ x: bp[0], z: bp[1], y: yP, lift: 2.62 + 0.2, w: 1.7, h: 0.3, ang: face_, text: 'MAX HEIGHT 2.4 m', bg: '#e2b814', fg: '#161616', size: 60, mount: true });
-  const ip = P(u0 + 0.06, 12.5);
-  SIGNS.push({ x: ip[0], z: ip[1], y: yP, lift: 2.2, w: 2.6, h: 0.7, ang: Math.atan2(pf.ux, pf.uz), text: 'P16', bg: '#0c4a8a', fg: '#ffffff', size: 96, mount: true });
-  floors.push({ ring: [P(u0, v0 - 0.3), P(u1, v0 - 0.3), P(u1, v1), P(u0, v1)], heightAt: () => fy, kind: 'plaza' });
+  caster(clipBy(ring, (p) => vOf(p) - half - 0.3), base - 1, ceil + 0.4);
 }
 
 const SIGNS = [];
-// P16 parkade hall beside the University Dr passage (u along passage from (-34,425), v across, +v = SE side)
-const HALL = { u0: 14, u1: 40, v1: 19.5, o0: 20, o1: 30, oh: 2.9, h: 3.3, bay0: 15.6, bayW: 2.7, bayV: 14.3 };
+// ---------- P16: OSM service road 1297487440 = garage ramp between Herzberg and Richcraft ----------
+// Own frame: s along Richcraft's SW face (0 = its S corner at University Dr, + = NW, away from the river), v out of that face
+// (+ = in under Richcraft, - = towards Herzberg, whose wall is at v = -13.5). All levels absolute.
+const P16 = (() => {
+  const O = [-36.8, 420.7], E = [-57.5, 390.8], L = Math.hypot(E[0] - O[0], E[1] - O[1]);
+  const es = [(E[0] - O[0]) / L, (E[1] - O[1]) / L], ev = [-es[1], es[0]];
+  return {
+    L, es, ev, at: (s, v) => [O[0] + es[0] * s + ev[0] * v, O[1] + es[1] * s + ev[1] * v],
+    sv: (p) => [(p[0] - O[0]) * es[0] + (p[1] - O[1]) * es[1], (p[0] - O[0]) * ev[0] + (p[1] - O[1]) * ev[1]],
+    r0: -10.35, r1: -5.25,        // ramp clear width 5.1 m
+    sM: 1.8, sF: 20.4, sP: 22,    // ramp mouth, ramp foot, portal
+    h0: 16.6, h1: 33.2, hv: 19.8, // hall: s0..s1 under Richcraft from the face (v 0) to v = hv; the part under the plaza is sP..h1
+    f0: 1.2, f1: 7.2,             // stair flights, bottom .. top
+    yM: 5.6, yG: 4.3, yC: 7.2, yD: 7.7, dEnd: 38, wall: 0.35, // mouth, garage floor (lidar pit 4.4), ceiling, plaza deck
+  };
+})();
+const rampY = (s) => { const t = Math.min(1, Math.max(0, (s - P16.sM) / (P16.sF - P16.sM))); return P16.yM + (P16.yG - P16.yM) * t; };
+const svRing = (s0, s1, v0, v1) => [P16.at(s0, v0), P16.at(s1, v0), P16.at(s1, v1), P16.at(s0, v1)];
+
+// one straight flight, two runs with a landing: solid steps, side walls with caps, rails, colliders, walk floor
+const flightShape = (F) => { // u from the top; returns {L, dir, nrm, at, pitch}
+  const L = Math.hypot(F.b[0] - F.a[0], F.b[1] - F.a[1]), d = [(F.b[0] - F.a[0]) / L, (F.b[1] - F.a[1]) / L], n = [-d[1], d[0]], land = F.land, run = (L - land) / 2;
+  const f = (u) => u <= 0 ? 0 : u < run ? u / run / 2 : u <= run + land ? 0.5 : u < L ? 0.5 + (u - run - land) / run / 2 : 1;
+  return { L, d, n, run, f, at: (u, v) => [F.a[0] + d[0] * u + n[0] * v, F.a[1] + d[1] * u + n[1] * v] };
+};
+function buildFlight(ctx, F, yT, yB) {
+  const G = flightShape(F), { L, d, at, run, f } = G, rot = -Math.atan2(d[1], d[0]), hw = F.w / 2, ck = F.cheek, half = Math.max(1, Math.round((yT - yB) / 0.168 / 2)), rise = (yT - yB) / half / 2, tread = run / half;
+  const y = (u) => yT - (yT - yB) * f(u), low = yB - 0.8;
+  const solid = (u0, u1, top) => { const [x, z] = at((u0 + u1) / 2, 0); box('concrete', u1 - u0 + 0.01, top - low, F.w, x, low, z, rot, 0xd0cbc0); const e = at(u1 - 0.03, 0); box('flat', 0.05, 0.012, F.w - 0.1, e[0], top, e[1], rot, 0x8f8a7e); };
+  for (let i = 0; i < half; i++) { solid(i * tread, (i + 1) * tread, yT - (i + 1) * rise); const u = run + F.land + i * tread; solid(u, u + tread, yT - (half + i + 1) * rise); }
+  solid(run, run + F.land, yT - half * rise);
+  for (const sg of [-1, 1]) {
+    const v = sg * (hw + ck / 2), vr = sg * (hw + ck / 2);
+    for (const [u0, u1] of [[0, run], [run, run + F.land], [run + F.land, L]]) { // sloped side wall: top 0.18 above the pitch line
+      const p = (u, yy, w) => { const [x, z] = at(u, w); return [x, yy, z]; }, a = y(u0) + 0.18, b = y(u1) + 0.18, vi = v - sg * ck / 2, vo = v + sg * ck / 2, N = [G.n[0], 0, G.n[1]];
+      quad('concrete', p(u0, low, vi), p(u1, low, vi), p(u1, b, vi), p(u0, a, vi), 0xb4b1a8, [-N[0] * sg, 0, -N[2] * sg]);
+      quad('concrete', p(u0, low, vo), p(u1, low, vo), p(u1, b, vo), p(u0, a, vo), 0xb4b1a8, [N[0] * sg, 0, N[2] * sg]);
+      quad('lime', p(u0, a, vi), p(u1, b, vi), p(u1, b, vo), p(u0, a, vo), 0xe2dccc, [0, 1, 0]);
+      railRun(p(u0, a, vr), p(u1, b, vr), 0.92);
+    }
+    const yb = y(L) + 0.18, [ex, ez] = at(L, v), ang = [d[0], 0, d[1]], q0 = at(L, v - ck / 2), q1 = at(L, v + ck / 2);
+    quad('concrete', [q0[0], low, q0[1]], [q1[0], low, q1[1]], [q1[0], yb, q1[1]], [q0[0], yb, q0[1]], 0xb4b1a8, ang);
+    for (let k = 0; k < 6; k++) { const u0 = L * k / 6, u1 = L * (k + 1) / 6; ctx.colliders.addPolygon([at(u0, v - ck / 2), at(u1, v - ck / 2), at(u1, v + ck / 2), at(u0, v + ck / 2)], y(u1) - 1.2, y(u0) + 1.1); }
+  }
+  ctx.floors.push({ ring: [at(-0.05, -hw - 0.02), at(L + 0.05, -hw - 0.02), at(L + 0.05, hw + 0.02), at(-0.05, hw + 0.02)], kind: 'stairs', heightAt: (x, z) => y((x - F.a[0]) * d[0] + (z - F.a[1]) * d[1]) });
+}
+// black guard rail between two points that lie on the wall top: handrail, mid rails, posts every ~1.6 m
+function railRun(p, q, h = 1.07) {
+  const L = Math.hypot(q[0] - p[0], q[2] - p[2]); if (L < 0.2) return;
+  const rot = -Math.atan2(q[2] - p[2], q[0] - p[0]), dy = q[1] - p[1], n = Math.max(1, Math.round(L / 1.6)), tilt = Math.atan2(dy, L), C = 0x1a1b1d;
+  for (const [k, t] of [[1, 0.055], [0.66, 0.028], [0.33, 0.028]]) { const g = new THREE.BoxGeometry(Math.hypot(L, dy), t, t); g.rotateZ(tilt); g.rotateY(rot); g.translate((p[0] + q[0]) / 2, (p[1] + q[1]) / 2 + h * k, (p[2] + q[2]) / 2); addGeo('flat', g, C); }
+  for (let i = 0; i <= n; i++) { const t = i / n; box('flat', 0.045, h, 0.045, p[0] + (q[0] - p[0]) * t, p[1] + dy * t, p[2] + (q[2] - p[2]) * t, rot, C); }
+}
+
+function buildP16(ctx) {
+  const { terrain, colliders, floors } = ctx, G = P16, { r0, r1, sM, sF, sP, h0, h1, hv, yG, yC, yD, dEnd, f1, wall: W } = G;
+  const p3 = (s, v, y) => { const [x, z] = G.at(s, v); return [x, y, z]; };
+  const rot = -Math.atan2(G.ev[1], G.ev[0]); // box width runs along v, depth along s
+  const bx = (k, wv, h, ds, s, v, y, hex) => { const [x, z] = G.at(s, v); box(k, wv, h, ds, x, y, z, rot, hex, true); };
+  const flat = (k, s0, s1, v0, v1, y, hex, up = 1) => quad(k, p3(s0, v0, y), p3(s1, v0, y), p3(s1, v1, y), p3(s0, v1, y), hex, [0, up, 0]);
+  const wallV = (k, s0, s1, v, y0, y1, hex, f) => quad(k, p3(s0, v, y0), p3(s1, v, y0), p3(s1, v, y1), p3(s0, v, y1), hex, [G.ev[0] * f, 0, G.ev[1] * f]); // facing +-v
+  const wallS = (k, v0, v1, s, y0, y1, hex, f) => quad(k, p3(s, v0, y0), p3(s, v1, y0), p3(s, v1, y1), p3(s, v0, y1), hex, [G.es[0] * f, 0, G.es[1] * f]); // facing +-s
+  const solid = (s0, s1, v0, v1, y0, y1) => colliders.addPolygon(svRing(s0, s1, v0, v1), y0, y1);
+  const CON = 0xa8a59d, ASPH = 0x6f7175, YEL = 0xe2b814;
+  // ---- ramp: asphalt from the kerb line of University Dr down to the garage floor
+  const mouth = (s, v) => Math.max(terrain.heightAt(...G.at(s, v)) + 0.03, s >= sM ? rampY(s) + 0.03 : -9);
+  for (let s = -0.75; s < sP; s += 0.75) { const e = Math.min(sP, s + 0.75); for (let v = r0; v < r1 - 0.01; v += 0.85) { const w = v + 0.85;
+    quad('decal', p3(s, v, mouth(s, v)), p3(e, v, mouth(e, v)), p3(e, w, mouth(e, w)), p3(s, w, mouth(s, w)), ASPH, [0, 1, 0]); } }
+  floors.push({ ring: svRing(sM, sP + 0.1, r0 - 0.05, r1 + 0.05), heightAt: (x, z) => rampY(G.sv([x, z])[0]) + 0.03, kind: 'garage' });
+  for (let s = 3.2; s < sF; s += 3.4) quad('decal', p3(s, -7.86, rampY(s) + 0.045), p3(s + 1.6, -7.86, rampY(s + 1.6) + 0.045), p3(s + 1.6, -7.74, rampY(s + 1.6) + 0.045), p3(s, -7.74, rampY(s) + 0.045), YEL, [0, 1, 0]);
+  bx('flat', r1 - r0, 0.02, 0.35, sF + 0.4, (r0 + r1) / 2, yG + 0.03, 0x3a3c3f); // drain grate at the foot
+  // ---- retaining walls either side: beside the flights the top follows the steps, then the plaza level; rails on top
+  for (const [vi, vo, f] of [[r0, r0 - W, 1], [r1, r1 + W, -1]]) {
+    const vm = (vi + vo) / 2, step = 0.75;
+    for (let s = G.f0; s < f1 - 0.01; s += step) { const top = G.yM + 0.25 + (yD - G.yM - 0.1) * (s + step - G.f0) / (f1 - G.f0); bx('concrete', W, top - (yG - 0.3), step + 0.005, s + step / 2, vm, yG - 0.3, CON); bx('lime', W + 0.1, 0.07, step + 0.01, s + step / 2, vm, top, 0xe2dccc); }
+    bx('concrete', W, yD + 0.1 - (yG - 0.3), sP - f1, (sP + f1) / 2, vm, yG - 0.3, CON); bx('lime', W + 0.12, 0.08, sP - f1, (sP + f1) / 2, vm, yD + 0.1, 0xe2dccc);
+    for (let s = f1 + 2.4; s < sP - 1; s += 3) wallV('flat', s - 0.02, s + 0.02, vi + f * 0.012, yG, yD + 0.08, 0x77746c, f); // form joints
+    railRun(p3(G.f0 + 0.2, vm, G.yM + 0.5), p3(f1, vm, yD + 0.18), 0.95); railRun(p3(f1, vm, yD + 0.18), p3(sP - W / 2, vm, yD + 0.18), 1.0);
+    solid(G.f0, f1, Math.min(vi, vo), Math.max(vi, vo), yG - 1, yD + 0.6); solid(f1, sP, Math.min(vi, vo), Math.max(vi, vo), yG - 1, yD + 1.2);
+  }
+  // ---- portal: lintel, plain sign, height bar, rail over it
+  bx('concrete', r1 - r0 + 2 * W, yD + 0.1 - yC, W, sP - W / 2, (r0 + r1) / 2, yC, 0xb4b1a8); bx('lime', r1 - r0 + 2 * W + 0.1, 0.08, W + 0.12, sP - W / 2, (r0 + r1) / 2, yD + 0.1, 0xe2dccc);
+  railRun(p3(sP - W / 2, r0 - W / 2, yD + 0.18), p3(sP - W / 2, r1 + W / 2, yD + 0.18), 1.0); solid(sP - W, sP, r0 - W, r1 + W, yC + 0.05, yD + 1.2);
+  { const out = [-G.es[0], -G.es[1]], ang = Math.atan2(out[0], out[1]), sg = (s, v, y, w, h, text, o = {}) => { const [x, z] = G.at(s, v); SIGNS.push({ x, z, y: 0, lift: y, w, h, ang: o.ang ?? ang, text, bg: o.bg || '#0c4a8a', fg: o.fg || '#ffffff', size: o.size || 78, mount: !o.post }); return [x, z]; };
+    sg(sP - W - 0.05, (r0 + r1) / 2, yD + 0.52, 4.2, 0.78, 'P16 Parking');
+    const bar = yG + 0.03 + 2.5; // clear height under the bar 2.5 m
+    for (const v of [r0 + 0.12, r1 - 0.12]) bx('flat', 0.12, yC + 0.2 - bar, 0.12, sF - 0.2, v, bar, 0xd9b11a);
+    for (let v = r0, i = 0; v < r1 - 0.01; v += 0.51, i++) bx('flat', 0.51, 0.18, 0.12, sF - 0.2, v + 0.255, bar, i % 2 ? 0x1b1b1b : YEL);
+    sg(sF - 0.28, (r0 + r1) / 2, bar + 0.38, 1.9, 0.32, 'MAX HEIGHT 2.4 m', { bg: '#e2b814', fg: '#161616', size: 60 });
+    sg(1.57, (r1 + W - 3.03) / 2, G.yM + 0.42, 1.5, 0.48, 'P16 Parking'); // roadside: on the front of the brick bed, right of the mouth
+    sg(h1 - 0.06, (r0 + 0) / 2, yG + 2.0, 2.4, 0.65, 'P16', { size: 110 }); sg(h1 - 0.06, 14, yG + 2.35, 2.4, 0.5, 'EXIT', { ang, bg: '#1d7a3a' });
+  }
+  // ---- plaza deck over the garage and the two walkways beside the ramp
+  bx('concrete', 13.4, yD - yC, dEnd - sP, (dEnd + sP) / 2, -6.7, yC, 0xb9b6ae); // slab: its underside is the garage ceiling
+  const walk = (s0, s1, v0, v1) => flat('decal', s0, s1, v0, v1, yD + 0.01, 0xf2f0ea);
+  walk(sP, dEnd, -13.4, 0); walk(f1, sP, -13.4, r0 - W); walk(f1, sP, r1 + W, 0);
+  flat('decal', 23.2, 35.6, -10.2, -3.4, yD + 0.02, 0xe6d8bc); // flagstone court (photo: RichcraftHall_Carleton_2019)
+  for (const [a, b, c, d] of [[23.2, 35.6, -10.4, -10], [23.2, 35.6, -3.6, -3.2], [23, 23.4, -10.4, -3.2], [35.4, 35.8, -10.4, -3.2]]) flat('decal', a, b, c, d, yD + 0.03, 0xb06a5c);
+  for (const k of DECKS) if (k.kind === 'p16') floors.push({ ring: k.ring, heightAt: () => k.y, kind: 'plaza' });
+  // ---- the two flights
+  for (const F of FLIGHTS.slice(0, 2)) { const g = flightShape(F), [x, z] = g.at(g.L + 0.15, 0); buildFlight(ctx, F, yD, terrain.heightAt(x, z)); }
+  // stepped brick beds between the east flight and the ramp wall
+  for (let i = 0; i < 3; i++) { const s0 = 1.6 + i * 1.86, top = G.yM + 0.75 + i * 0.72, v0 = r1 + W + 0.02, v1 = -3.03; bx('brick', v1 - v0, top - G.yM + 0.6, 1.86, s0 + 0.93, (v0 + v1) / 2, G.yM - 0.6, 0x6e5a54); bx('lime', v1 - v0 + 0.04, 0.09, 0.3, s0 + 0.15, (v0 + v1) / 2, top, 0xe2dccc); bx('flat', v1 - v0 - 0.1, 0.04, 1.5, s0 + 1.05, (v0 + v1) / 2, top, 0x4a382c);
+    for (const [ds, dv] of [[0.7, 0.5], [1.4, 1.25]]) { const [x, z] = G.at(s0 + ds, v0 + dv), g = new THREE.IcosahedronGeometry(0.42, 1); g.scale(1.1, 0.8, 1.1); g.translate(x, top + 0.22, z); addGeo('flat', g, i % 2 ? 0x7b8541 : 0x58763a); } }
+  solid(1.6, f1, r1 + W, -3.0, yG, yD + 0.5);
+  // ---- hall: under the plaza (sP..h1, v r0..0) and in under Richcraft (h0..h1, v 0..hv)
+  const fy = yG + 0.03, WAL = 0xb3b0a8;
+  flat('decal', sP - 0.02, h1, r0, 0, fy, 0x8d8c88); flat('decal', h0, h1, 0, hv, fy, 0x8d8c88);
+  flat('concrete', h0, h1, 0, hv, yC, 0xb9c0c6, -1);
+  wallV('concrete', sP - W, h1, r0, yG - 0.2, yC, WAL, 1); wallS('concrete', r0, hv, h1, yG - 0.2, yC, WAL, -1); wallV('concrete', h0, h1, hv, yG - 0.2, yC, WAL, -1);
+  wallS('concrete', 0, hv, h0, yG - 0.2, yC, WAL, 1); wallS('concrete', r1, 0, sP, yG - 0.2, yC, WAL, 1); wallV('concrete', h0, sP, 0, yG - 0.2, yC, WAL, 1);
+  solid(sP - 0.1, h1 + 0.4, r0 - 0.5, r0, yG - 1, yD - 0.15); solid(h1, h1 + 0.4, r0 - 0.5, 0.4, yG - 1, yD - 0.15); solid(h0 - 0.4, sP, -0.4, 0, yG - 1, yD - 0.15); solid(sP - W, sP, r1, 0, yG - 1, yD - 0.15);
+  solid(sP - W, h1, r0, 0, yC + 0.05, yD - 0.15); // ceiling (keeps the chase camera inside)
+  floors.push({ ring: svRing(sP, h1 + 0.05, r0 - 0.05, 0.02), heightAt: () => fy, kind: 'garage' }, { ring: svRing(h0 - 0.05, h1 + 0.05, 0, hv + 0.05), heightAt: () => fy, kind: 'garage' });
+  // columns + beams on the bay lines, painted bays both sides of the aisle, lights
+  const BAY = 2.7, V0 = 0.9, nb = Math.floor((hv - V0) / BAY), rows = [[21.7, h0, -1], [28.1, h1, 1]];
+  for (const [sa, sb, dir] of rows) {
+    for (let i = 0; i <= nb; i++) { const v = V0 + i * BAY; flat('flat', Math.min(sa, sb), Math.max(sa, sb), v - 0.05, v + 0.05, fy + 0.012, 0xe9e6da); if (i % 3 === 0) { bx('concrete', 0.5, yC - yG, 0.5, sa + dir * 0.6, v, yG, 0xc2bfb6); const [x, z] = G.at(sa + dir * 0.6, v); colliders.addCircle(x, z, 0.36, yG - 1, yC); for (const q of [0.7, 1.1]) bx('flat', 0.52, 0.2, 0.52, sa + dir * 0.6, v, yG + q, q < 1 ? YEL : 0x1b1b1b); } }
+    bx('concrete', hv - 0.1, 0.35, 0.45, sa + dir * 0.6, hv / 2, yC - 0.35, 0xc2bfb6);
+  }
+  for (let v = -8; v < hv - 1; v += 4.4) for (const s of v < 0 ? [24.6, 30.2] : [19.4, 24.9, 30.6]) bx('lamp', 2.2, 0.07, 0.35, s, v, yC - 0.1, 0xfff3d0);
+  // aisle arrows
+  for (const v of [2.5, 10, 16]) { flat('flat', 24.2, 24.34, v, v + 1.6, fy + 0.014, YEL); flat('flat', 24.07, 24.47, v + 1.6, v + 1.8, fy + 0.014, YEL); }
+  // parked cars, nose to the wall
+  for (const [row, i, col] of [[0, 1, 0x2d3f5e], [0, 2, 0xb9bdc0], [0, 5, 0x7a2a2a], [1, 0, 0x1c1d1f], [1, 3, 0xb9bdc0], [1, 4, 0x2d3f5e], [1, 6, 0x7a2a2a]]) {
+    if (i >= nb) continue;
+    const dir = rows[row][2], v = V0 + (i + 0.5) * BAY, s = rows[row][1] - dir * 2.55, c4 = (dv, ds, y) => p3(s + dir * ds, v + dv, y), y0 = fy + 0.8, y1 = fy + 1.36;
+    bx('flat', 1.8, 0.5, 4.3, s, v, fy + 0.3, col);
+    const lo = [[-0.86, -1.35], [0.86, -1.35], [0.86, 1.05], [-0.86, 1.05]], hi = [[-0.7, -0.95], [0.7, -0.95], [0.7, 0.45], [-0.7, 0.45]];
+    for (let q = 0; q < 4; q++) { const a = lo[q], b = lo[(q + 1) % 4], c = hi[(q + 1) % 4], d = hi[q], mv = (a[0] + b[0]) / 2, ms = (a[1] + b[1]) / 2 * dir, l = Math.hypot(mv, ms); quad('glass', c4(...a, y0), c4(...b, y0), c4(...c, y1), c4(...d, y1), 0x55646e, [(G.ev[0] * mv + G.es[0] * ms) / l, 0, (G.ev[1] * mv + G.es[1] * ms) / l]); }
+    quad('flat', ...hi.map(([a, b]) => c4(a, b, y1)), col, [0, 1, 0]);
+    for (const dv of [-0.82, 0.82]) for (const ds of [-1.4, 1.4]) { const g = new THREE.CylinderGeometry(0.32, 0.32, 0.24, 10); g.rotateZ(Math.PI / 2); g.rotateY(rot); g.translate(...p3(s + ds, v + dv, fy + 0.32)); addGeo('flat', g, 0x141517); }
+    solid(s - 2.2, s + 2.2, v - 0.95, v + 0.95, yG - 0.5, yG + 1.4);
+  }
+}
 
 // ---------- extras shared by the specs ----------
 // horizontal band standing proud of every wall run at height y (above the building's base)
@@ -505,7 +584,9 @@ const SPECS = {
   richcraft: { // photos: RichcraftHall_Carleton_2019, richcraft-hall-800x600-1
     levels: 7, // 6 occupied + penthouse; LiDAR 33.5 m
     layers: (e) => [2, 4, 29].includes(e.i) ? [[0, 1, 'rcLobby'], [1, 6, 'rcGlass'], [6, 7, 'rcPent']] : [[0, 6, 'rcBrick'], [6, 7, 'rcPent']],
-    passage: { a: [-34, 425], b: [2, 399], half: 6.5, clear: 4.2, get yP() { return PASS.yP; }, hall: HALL }, // OSM building_passage (University Dr to P16)
+    passage: { a: [-34, 425], b: [2, 399], half: 6.5, clear: 4.2, get yP() { return PASS.yP; } }, // OSM building_passage (University Dr)
+    // edge 2 (SW face): no wall below the garage ceiling where the P16 hall runs in under it (t from the NW corner)
+    openLow: { edge: 2, get t0() { return 1 - P16.h1 / P16.L; }, get t1() { return 1 - P16.h0 / P16.L; }, get y() { return P16.yC; } },
     entrances: [[2, 0.14]],
     parapet: 0.2,
     mech: [[0, 0, 9, 3.2, 6], [-12, 6, 6, 2.6, 5]],
@@ -586,22 +667,105 @@ const SPECS = {
   },
 };
 
-// ---------- prepare: level the floor of the Richcraft passage ----------
-const PASS = { yP: undefined };
-// stair from the Herzberg high ground (~12 m) down to the Steacie/Richcraft plateau (~8 m): centreline S0 (top) -> S1 (bottom)
-const STAIR = { a: [-81.2, 404.5], b: [-73.2, 400.6], w: 3.6, yTop: 0, yBot: 0 };
+// ---------- levels: Richcraft passage, P16 pit + plaza, Herzberg shelf over the Steacie yard ----------
+const PASS = { yP: undefined, base: undefined };
+// OSM ways whose whole surface is built here (ramp, both flights, their upper footways, shelf walk + yard walk)
+const MY_WAYS = new Set([1297487440, 1408895450, 1408895451, 1408895452, 1408895453, 529478049]);
+// Shelf edge = OSM way 529478049 on the lidar's 12 m edge. Terrace deck: `in` m behind .. `out` m beyond that line, held by a wall.
+const SHELF = { y: 11.95, yard: 7.95, out: 1.7, in: 3.1, line: [[-102.2, 367.6], [-100.3, 370.7], [-90, 387.2], [-79.8, 400.3], [-74.95, 406.55]] };
+const shelfAt = (() => { // frame of the last leg: t along it from (-79.8,400.3), o outwards (NE, over the yard)
+  const [a, b] = SHELF.line.slice(3), L = Math.hypot(b[0] - a[0], b[1] - a[1]), d = [(b[0] - a[0]) / L, (b[1] - a[1]) / L];
+  return (t, o) => [a[0] + d[0] * t + d[1] * o, a[1] + d[1] * t - d[0] * o];
+})();
+const FLIGHTS = [ // a = top, b = bottom
+  { a: P16.at(P16.f1, -12.1), b: P16.at(P16.f0, -12.1), w: 2.2, cheek: 0.2, land: 1.5, yT: P16.yD, yB: 5.7 },
+  { a: P16.at(P16.f1, -1.6), b: P16.at(P16.f0, -1.6), w: 2.4, cheek: 0.2, land: 1.5, yT: P16.yD, yB: 5.65 },
+];
+// Level footbridge = way 529478049 from the terrace to the 2nd-floor door in the Steacie-Richcraft link (lidar DSM 11.9-12.4; no stairs: user)
+const LINK = (() => {
+  const b = [-49.3, 379.7], q = [-78.2, 402.4], l = Math.hypot(b[0] - q[0], b[1] - q[1]), d = [(b[0] - q[0]) / l, (b[1] - q[1]) / l], a = [q[0] + d[0] * SHELF.out, q[1] + d[1] * SHELF.out]; // a: on the terrace edge
+  return { t: 2.64, hw: 2.3, L: l - SHELF.out, d, y: SHELF.y, th: 0.45, at: (u, v) => [a[0] + d[0] * u - d[1] * v, a[1] + d[1] * u + d[0] * v] }; // v > 0 = Herzberg/plaza side
+})();
+const linkRing = (u0, u1, v0, v1) => [LINK.at(u0, v0), LINK.at(u1, v0), LINK.at(u1, v1), LINK.at(u0, v1)];
+const DECKS = [
+  { kind: 'p16', y: P16.yD, ring: svRing(P16.sP - P16.wall, P16.dEnd, -13.4, 0.05) },
+  { kind: 'p16', y: P16.yD, ring: svRing(P16.f1, P16.sP, -13.4, P16.r0 - 0.05) },
+  { kind: 'p16', y: P16.yD, ring: svRing(P16.f1, P16.sP, P16.r1 + 0.05, 0.05) },
+];
+const strip = (pts, o0, o1) => [...offsetLine(pts, -o0), ...offsetLine(pts, -o1).reverse()]; // o > 0 = towards the yard
+let shelfRing = null;
+const topAt = (T) => (x, z) => { let y = T.heightAt(x, z); for (const d of DECKS) if (d.y > y && pointIn(d.ring, x, z)) y = d.y; return y; };
+
+// Lower-only: push grid nodes down until the ground is at or below yFn everywhere inside the ring. Each excess is shared over the
+// 4 nodes of its cell by weight (nodes outside the ring move least), so the cut stays as narrow as a 2 m grid allows.
+function sink(T, ring, yFn, step = 0.5, lim = -99) { // lim: no node goes below this
+  const b = T.bounds, c = T.cell, xs = ring.map(p => p[0]), zs = ring.map(p => p[1]), pts = [];
+  for (let x = Math.min(...xs); x <= Math.max(...xs) + step; x += step) for (let z = Math.min(...zs); z <= Math.max(...zs) + step; z += step) if (pointIn(ring, x, z)) pts.push([x, z, yFn(x, z)]);
+  for (let i = 0; i < ring.length; i++) { const p = ring[i], q = ring[(i + 1) % ring.length], n = Math.ceil(Math.hypot(q[0] - p[0], q[1] - p[1]) / step); for (let k = 0; k < n; k++) { const x = p[0] + (q[0] - p[0]) * k / n, z = p[1] + (q[1] - p[1]) * k / n; pts.push([x, z, yFn(x, z)]); } }
+  const inR = new Map(), isIn = (x, z) => { const k = x * 4096 + z; if (!inR.has(k)) inR.set(k, pointIn(ring, x, z)); return inR.get(k); };
+  for (let it = 0; it < 60; it++) {
+    let worst = 0;
+    for (const [x, z, y] of pts) {
+      const j = Math.floor((x - b.x0) / c), i = Math.floor((z - b.z0) / c), u = (x - b.x0) / c - j, v = (z - b.z0) / c - i;
+      const X0 = b.x0 + j * c, Z0 = b.z0 + i * c, C4 = [[X0, Z0], [X0 + c, Z0], [X0, Z0 + c], [X0 + c, Z0 + c]], h4 = C4.map(p => T.heightAt(p[0], p[1]));
+      // heightAt is bilinear but the drawn mesh splits the cell along either diagonal: take whichever is highest here
+      const W3 = [[(1 - u) * (1 - v), u * (1 - v), (1 - u) * v, u * v], u > v ? [1 - u, u - v, 0, v] : [1 - v, 0, v - u, u], u + v < 1 ? [1 - u - v, u, v, 0] : [0, 1 - v, 1 - u, u + v - 1]];
+      let w4 = null, e = 0.01; for (const w of W3) { const d = w[0] * h4[0] + w[1] * h4[1] + w[2] * h4[2] + w[3] * h4[3] - y; if (d > e) { e = d; w4 = w; } }
+      if (!w4) continue; worst = Math.max(worst, e);
+      const N = C4.map((p, k) => [p[0], p[1], w4[k], isIn(p[0], p[1]) ? 1 : 0.3]);
+      const sum = N.reduce((a, n) => a + n[2] * n[2] * n[3], 0);
+      for (const [X, Z, w, k] of N) { const dy = e * w * k / sum; if (dy > 0.001) { const h = Math.max(lim, T.heightAt(X, Z) - dy); T.lowerBelow(X, Z, X, Z, 0, h, h, 0.01); } }
+    }
+    if (worst < 0.02) break;
+  }
+}
+function shapeGround(ctx) { // idempotent: run in prepare and again after ground.js has graded the other paths
+  const T = ctx.terrain, G = P16, S = SHELF;
+  // P16: mouth apron level with the road side, plaza base under the decks, then the cuts
+  T.flatten(svRing(-0.6, 3.6, -11.2, -4.4), G.yM);
+  T.flatten(svRing(G.f1 + 0.4, G.dEnd, -13.4, 0.5), G.yD - 0.15);
+  for (const d of DECKS) if (d.kind === 'p16') sink(T, d.ring, () => d.y - 0.12);
+  sink(T, svRing(G.sM, G.sP, G.r0, G.r1), (x, z) => { const s = G.sv([x, z])[0]; return rampY(s) - Math.min(0.3, (s - G.sM) * 0.1); });
+  sink(T, svRing(G.sP - 0.3, G.h1 + 0.1, G.r0, 0.2), () => G.yG - 0.3); sink(T, svRing(G.h0, G.h1, 0, G.hv), () => G.yG - 0.3);
+  // shelf: level behind the wall, yard level right up to its foot
+  T.flatten(strip(S.line, -7, 1), S.y - 0.07);
+  T.carveLine([[-112.5, 372.8], [-108, 373.6], [-105.6, 373.4]], 4, 11.6, S.y - 0.07, 3); // the walk from Herzberg's NE path rises onto it
+  const foot = [...S.line.slice(0, 4), shelfAt(8.4, 0)], yardIn = strip(foot, -0.6, 8), bb = T.bounds;
+  for (let x = bb.x0 + Math.floor((-112 - bb.x0) / 2) * 2; x < -62; x += 2) for (let z = bb.z0 + Math.floor((355 - bb.z0) / 2) * 2; z < 412; z += 2) if (pointIn(yardIn, x, z)) T.lowerBelow(x, z, x, z, 0, S.yard, S.yard, 0.01); // yard level up to 2.3 m in behind the wall, hidden by the deck
+  sink(T, strip(foot, S.out, 8), () => S.yard + 0.05, 0.5, S.yard - 0.1);
+  sink(T, shelfRing, () => S.y - 0.07);
+  for (const F of FLIGHTS) { const g = flightShape(F); sink(T, [g.at(0, -F.w / 2 - F.cheek), g.at(g.L, -F.w / 2 - F.cheek), g.at(g.L, F.w / 2 + F.cheek), g.at(0, F.w / 2 + F.cheek)], (x, z) => { const u = (x - F.a[0]) * g.d[0] + (z - F.a[1]) * g.d[1]; return F.yT - (F.yT - F.yB) * g.f(u) - Math.min(0.35, Math.max(0, g.L - u) * 0.25); }); }
+}
 export function prepare(ctx) {
-  const { terrain } = ctx;
+  const { terrain, data } = ctx;
   const a = [-34, 425], b = [2, 399], half = 6.5, L = Math.hypot(b[0] - a[0], b[1] - a[1]);
   const ux = (b[0] - a[0]) / L, uz = (b[1] - a[1]) / L, nx = -uz, nz = ux;
   const P = (u, v) => [a[0] + ux * u + nx * v, a[1] + uz * u + nz * v];
   let sum = 0; for (let k = 0; k <= 8; k++) { const [x, z] = P(L * k / 8, 0); sum += terrain.heightAt(x, z); }
   PASS.yP = sum / 9;
   terrain.flatten([P(-1, -half - 1), P(L + 1, -half - 1), P(L + 1, half + 1), P(-1, half + 1)], PASS.yP);
-  STAIR.yTop = terrain.heightAt(...STAIR.a); STAIR.yBot = terrain.heightAt(...STAIR.b);
-  terrain.lowerBelow(STAIR.a[0], STAIR.a[1], STAIR.b[0], STAIR.b[1], STAIR.w + 0.8, STAIR.yTop - 0.5, STAIR.yBot - 0.5, 2.0, 'sides');
-  const hl = HALL; terrain.flatten([P(hl.u0 - 1, half - 1), P(hl.u1 + 1, half - 1), P(hl.u1 + 1, hl.v1 + 1), P(hl.u0 - 1, hl.v1 + 1)], PASS.yP); // garage floor
+  PASS.base = terrain.minUnder(data.buildings.find(q => q.style === 'richcraft').outer); // before the garage is dug under it
+  shelfRing = strip(SHELF.line, -SHELF.in, SHELF.out);
+  if (!DECKS.some(d => d.kind === 'shelf')) DECKS.push({ kind: 'shelf', y: SHELF.y, ring: shelfRing });
+  for (const id of [282082552, 529478049]) { const r = data.roads.find(w => w.id === id); if (r) terrain.gradeRoad(id === 529478049 ? r.pts.slice(0, 3) : r.pts.slice(0, 4), 3.5, 3); }
+  shapeGround(ctx);
+  ctx.levelPins?.push({ ring: svRing(P16.f1, P16.dEnd, -13.4, 0), y: P16.yD - 0.15 }, { ring: strip(SHELF.line, -7, 1), y: SHELF.y - 0.07 });
+  for (const id of [...MY_WAYS, 282082552]) ctx.ownWays?.add(id);
+  for (const r of data.roads) if (MY_WAYS.has(r.id)) r.campusTunnel = true; // hidden from ground.js + structures.js until build() below puts it back
+  if (data.points.entrance) data.points.entrance = data.points.entrance.filter(e => Math.hypot(e[0] + 76.46, e[1] - 402.77) > 1 && Math.hypot(e[0] + 49.31, e[1] - 379.74) > 1); // both built below: in the shelf wall, and at the end of the footbridge
+  // street furniture and trees that stood on the old bank / in the pit
+  const solidRings = [shelfRing, linkRing(0, LINK.L, -LINK.hw - 0.6, LINK.hw + 0.6), ...DECKS.map(d => d.ring), svRing(-1, P16.sP, P16.r0 - 0.5, P16.r1 + 0.5), strip([...SHELF.line.slice(0, 4), shelfAt(8.4, 0)], 1, 3), ...FLIGHTS.map(F => { const g = flightShape(F); return [g.at(-1, -F.w / 2 - 1), g.at(g.L + 2, -F.w / 2 - 1), g.at(g.L + 2, F.w / 2 + 1), g.at(-1, F.w / 2 + 1)]; })];
+  const clash = (x, z) => solidRings.some(r => pointIn(r, x, z));
+  if (ctx.canopy?.trees) ctx.canopy.trees = ctx.canopy.trees.filter(t => !clash(t[0], t[1]));
+  if (data.trees) data.trees = data.trees.filter(t => !clash(t[0], t[1]));
+  for (const k of ['bench', 'bin', 'bike', 'lamp']) for (const q of data.points[k] || []) {
+    if (!clash(q[0], q[1])) continue;
+    if (pointIn(DECKS[0].ring, q[0], q[1])) { [q[0], q[1]] = [-72.5, 389]; continue; } // bike rack of the plaza: beside Steacie's wall instead
+    let best = null; for (let i = 0; i + 1 < 4; i++) { const [p0, p1] = [SHELF.line[i], SHELF.line[i + 1]], dx = p1[0] - p0[0], dz = p1[1] - p0[1], l = Math.hypot(dx, dz), t = Math.max(0, Math.min(1, ((q[0] - p0[0]) * dx + (q[1] - p0[1]) * dz) / l / l)), px = p0[0] + dx * t, pz = p0[1] + dz * t, dd = Math.hypot(q[0] - px, q[1] - pz); if (!best || dd < best.dd) best = { dd, px, pz, n: [dz / l, -dx / l], o: (q[0] - px) * dz / l - (q[1] - pz) * dx / l }; }
+    const o = best.o > 1.3 ? 4.2 : -4.3; q[0] = best.px + best.n[0] * o; q[1] = best.pz + best.n[1] * o;
+  }
 }
+export const afterPrepare = shapeGround;
 
 // ---------- site dressing: Herzberg-Steacie-Richcraft walk, flagstone court, planters, bollards, signs; river bank ----------
 const rng = (seed) => () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
@@ -613,16 +777,9 @@ function ribbonGeo(H, pts, w, off, uAlong, d0 = 0, vScale = 1) {
   for (let i = 0; i < cc.length; i++) {
     if (i) s += Math.hypot(cc[i][0] - cc[i - 1][0], cc[i][1] - cc[i - 1][1]);
     for (const [q, vv] of [[l[i], 0], [r[i], vScale]]) { pos.push(q[0], H(q[0], q[1]) + off, q[1]); uv.push(s / uAlong, vv); nor.push(0, 1, 0); }
-    if (i) { const a = (i - 1) * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+    if (i) { const a = (i - 1) * 2; idx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3); }
   }
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3)); g.setIndex(idx); return g;
-}
-function patchGeo(H, poly, off, uvScale) {
-  const o = densify([...poly, poly[0]], 2).slice(0, -1);
-  const g = new THREE.ShapeGeometry(new THREE.Shape(o.map(([x, z]) => new THREE.Vector2(x, -z)))); g.rotateX(-Math.PI / 2);
-  const p = g.attributes.position, uv = [], nor = [];
-  for (let i = 0; i < p.count; i++) { const x = p.getX(i), z = p.getZ(i); p.setY(i, H(x, z) + off); uv.push(x / uvScale, z / uvScale); nor.push(0, 1, 0); }
-  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3)); return g;
 }
 function boxBrick(w, h, d, x, y, z, rot, bw = 1.6, bh = 1.9) { // box with brick-tile uvs scaled to metres
   const g = gbox(w, h, d, x, y, z, rot), uv = g.attributes.uv, dims = [[d, h], [d, h], [w, d], [w, d], [w, h], [w, h]];
@@ -637,41 +794,68 @@ const SITE = {
   wkBollard: ['flat', 0x1a1b1d], shrubA: ['flat', 0x58763a], shrubB: ['flat', 0x7b8541], shrubC: ['flat', 0x84402f],
   boulder: ['lime', 0x9a958a], boulderD: ['lime', 0x7a756b], rubble: ['lime', 0xaba598], rubbleD: ['lime', 0x8a8476], stair: ['concrete', 0xd0cbc0], stairWall: ['concrete', 0xb4b1a8],
 };
+function buildLink(ctx, H) {
+  const { colliders, floors } = ctx, K = LINK, { hw, L, y, th } = K, rot = -Math.atan2(K.d[1], K.d[0]), CON = 0xb4b1a8;
+  const bx = (k, l, h, w, u, v, y0, hex) => { const [x, z] = K.at(u, v); box(k, l, h, w, x, y0, z, rot, hex, true); };
+  const top = (k, u0, u1, v0, v1, yy, hex) => quad(k, ...linkRing(u0, u1, v0, v1).map(([x, z]) => [x, yy, z]), hex, [0, 1, 0]);
+  const E = L + 0.15;
+  bx('concrete', E + 0.3, th - 0.02, hw * 2 - 0.3, (E - 0.3) / 2, 0, y - th, 0xb9b6ae); // slab
+  top('decal', -0.4, E, -hw, hw, y + 0.014, 0xf2f0ea);
+  for (const s of [-1, 1]) {
+    top('decal', -0.2, E, s * (hw - 0.62) - 0.2, s * (hw - 0.62) + 0.2, y + 0.024, 0xb06a5c);
+    bx('concrete', E, 0.85, 0.2, E / 2, s * (hw - 0.1), y - 0.75, 0xc4c1b9); bx('lime', E, 0.07, 0.3, E / 2, s * (hw - 0.1), y + 0.1, 0xe2dccc); // fascia + kerb
+    for (let u = 0.1; u < E - 0.4; u += 7) { const e = Math.min(E - 0.35, u + 7), p = K.at(u, s * (hw - 0.1)), q = K.at(e, s * (hw - 0.1)); railRun([p[0], y + 0.17, p[1]], [q[0], y + 0.17, q[1]], 0.98); }
+    colliders.addPolygon(linkRing(0, E, s * (hw - 0.22), s * (hw + 0.02)), y - 0.75, y + 1.2);
+  }
+  colliders.addPolygon(linkRing(0.3, E, -hw, hw), y - th, y - 0.15);
+  for (const u of [8.5, 16, 23.5, 31]) { // pier pairs under a cross beam
+    bx('concrete', 0.6, 0.45, hw * 2 - 0.5, u, 0, y - th - 0.45, CON);
+    for (const v of [-1.55, 1.55]) { const [x, z] = K.at(u, v), g = H(x, z); bx('concrete', 0.5, y - th - 0.4 - g + 0.4, 0.5, u, v, g - 0.4, CON); colliders.addCircle(x, z, 0.36, g - 1, y - th); }
+  }
+  floors.push({ ring: linkRing(-0.5, E + 0.3, -hw, hw), heightAt: () => y, kind: 'bridge' });
+  // 2nd-floor entrance in the link between Steacie and Richcraft (Richcraft's edge 0): dark frame, glazed doors, side lights, canopy
+  const r = [[-51.4, 375.8], [-46.4, 383]], l = Math.hypot(5, 7.2), F = frame(r[0], r[1], [-7.2 / l, 5 / l]), c = l / 2, w = 2.5;
+  proud('flat', F, c - w, c + w, y - 0.1, y + 3.25, -0.05, 0.16, 0x34383d);
+  for (const [a, b] of [[-2.38, -1.12], [-1.02, -0.04], [0.04, 1.02], [1.12, 2.38]]) { face('glass', F, c + a, c + b, y + 0.12, y + 2.4, 0.175, 0xa6c4cc); face('glass', F, c + a, c + b, y + 2.5, y + 3.12, 0.175, 0xa6c4cc); }
+  for (const u of [-0.14, 0.14]) proud('panel', F, c + u - 0.025, c + u + 0.025, y + 0.85, y + 1.45, 0.17, 0.23, 0xe0e4e6);
+  proud('flat', F, c - w - 0.1, c + w + 0.1, y + 3.25, y + 3.42, -0.05, 1.5, 0x3f464d);
+}
 function buildSite(ctx) {
-  const { terrain, colliders, floors } = ctx, H = (x, z) => terrain.heightAt(x, z);
+  const { terrain, colliders, floors } = ctx, H = topAt(terrain); // decks count as ground
   const rings = ctx.data.buildings.filter(b => ['Steacie Building', 'Herzberg Laboratories', 'Richcraft Hall'].includes(b.name)).map(b => b.outer);
   const free = (x, z) => !rings.some(r => pointIn(r, x, z));
   const add = (key, g) => addGeo(SITE[key][0], g, SITE[key][1]);
   const warn = (what, x, z) => { if (!free(x, z)) console.warn('east.js site: ' + what + ' inside a building at', x.toFixed(1), z.toFixed(1)); };
-  // ---- walk A: plateau corridor between Steacie's SE wall and Richcraft's SW face, up to the entrance (OSM footway 529478049 / entrance -49.3,379.7)
-  const A = [[-73.2, 400.6], [-68, 396.5], [-60, 390], [-54, 384.6], [-50.4, 381]];
-  const WA = 5.0;
-  add('wkWalk', ribbonGeo(H, A, WA, 0.17, 5, 0));
-  for (const s of [1, -1]) add('wkBand', ribbonGeo(H, A, 0.42, 0.19, 1.2, s * (WA / 2 - 0.21)));
-  // ---- upper walk H: along the north face of Herzberg's east wing, on the high ground (~12 m), to the head of the slope
-  const Hs = [[-100, 410.8], [-92, 408], [-86, 405.9], [-81.2, 404.5]];
-  add('wkWalk', ribbonGeo(H, Hs, 4.2, 0.17, 5, 0));
-  for (const s of [1, -1]) add('wkBand', ribbonGeo(H, Hs, 0.4, 0.19, 1.2, s * (2.1 - 0.2)));
-  // ---- stairs: Herzberg high ground -> plateau (solid steps on a carved bank, concrete cheek walls with caps, black rails)
-  { const [ax, az] = STAIR.a, [bx, bz] = STAIR.b, L = Math.hypot(bx - ax, bz - az), ux = (bx - ax) / L, uz = (bz - az) / L, nx = -uz, nz = ux, rot = -Math.atan2(uz, ux);
-    const yT = STAIR.yTop, yB = STAIR.yBot, n = Math.round((yT - yB) / 0.17), rise = (yT - yB) / n, run = L / n, hw = STAIR.w / 2;
-    const at = (u, v) => [ax + ux * u + nx * v, az + uz * u + nz * v], pitch = (u) => yT - (yT - yB) * u / L;
-    for (let i = 0; i < n; i++) { const u = (i + 0.5) * run, top = yT - (i + 1) * rise, [x, z] = at(u, 0); add('stair', gbox(run + 0.02, top - (pitch(u) - 0.6) , STAIR.w, x, pitch(u) - 0.6, z, rot)); }
-    for (const sg of [-1, 1]) {
-      for (let u = 0; u < L - 0.01; u += 2.0) { const l = Math.min(2.0, L - u), um = u + l / 2, [x, z] = at(um, sg * (hw + 0.17)); const top = pitch(u) + 0.95;
-        add('stairWall', gbox(l + 0.02, top - (pitch(u + l) - 1.2), 0.34, x, pitch(u + l) - 1.2, z, rot)); add('wkCap', gbox(l + 0.02, 0.08, 0.5, x, top, z, rot)); }
-      const [x0, z0] = at(0, sg * (hw - 0.05)), [x1, z1] = at(L, sg * (hw - 0.05)), ang = Math.atan2(yT - yB, L), rl = Math.hypot(L, yT - yB);
-      const r = new THREE.BoxGeometry(rl, 0.05, 0.05); r.rotateZ(ang); r.rotateY(rot); r.translate((x0 + x1) / 2, (yT + yB) / 2 + 1.0, (z0 + z1) / 2); add('wkBollard', r);
-      for (const u of [0.1, L / 2, L - 0.1]) { const [px, pz] = at(u, sg * (hw - 0.05)); add('wkBollard', gbox(0.05, 1.0, 0.05, px, pitch(u), pz)); }
-      colliders.addPolygon([at(0, sg * (hw - 0.05)), at(L, sg * (hw - 0.05)), at(L, sg * (hw + 0.4)), at(0, sg * (hw + 0.4))], yB - 2, yT + 1.6);
-    }
-    floors.push({ ring: [at(-0.2, -hw), at(L + 0.2, -hw), at(L + 0.2, hw), at(-0.2, hw)], kind: 'stairs', heightAt: (x, z) => yT - (yT - yB) * Math.min(1, Math.max(0, ((x - ax) * ux + (z - az) * uz) / L)) });
+  // ---- paving under the footbridge
+  add('wkWalk', ribbonGeo(H, [LINK.at(12, 0.4), LINK.at(LINK.L - 0.3, 0.4)], 5, 0.07, 5, 0));
+  // way 1408895452: plaza corner to the lower Herzberg door
+  const door = shelfAt(4, SHELF.out + 0.35);
+  add('wkWalk', ribbonGeo((x, z) => Math.min(H(x, z), SHELF.yard + 0.05), [shelfAt(4, SHELF.out + 0.3), shelfAt(4.6, 4.2), [-71, 400.6], [-66.5, 398.6]], 2.5, 0.065, 5, 0));
+  // ---- upper walks on the shelf (~12 m): the terrace along its edge, and the ends of 282082552 / 529478049 that lead to it
+  const S = SHELF, yS = S.y, deckH = () => yS;
+  add('wkWalk', ribbonGeo(H, [[-116.4, 372], [-106.2, 374], [-101.2, 371.2]], 2.5, 0.07, 5, 0));
+  add('wkWalk', ribbonGeo(H, [[-91.2, 411.4], [-78.6, 402.7]], 3.6, 0.075, 5, 0));
+  { const line = densify(S.line.slice(0, 4).concat([shelfAt(8.3, 0)]), 2.2), off = (o) => offsetLine(line, -o), mid = off((S.out - S.in) / 2);
+    add('wkWalk', ribbonGeo(deckH, mid, S.out + S.in, 0.012, 5, 0));
+    for (const o of [S.out - 0.45, -S.in + 0.25]) add('wkBand', ribbonGeo(deckH, off(o), 0.42, 0.022, 1.2, 0));
+    floors.push({ ring: shelfRing, heightAt: deckH, kind: 'plaza' });
+    // retaining wall + cap + rail along the edge, open at the stair head; short return into the bank at the NW end
+    const wallSeg = (p, q, rail = true, y0 = S.yard - 0.6) => { const dx = q[0] - p[0], dz = q[1] - p[1], L = Math.hypot(dx, dz), rot = -Math.atan2(dz, dx), mx = (p[0] + q[0]) / 2, mz = (p[1] + q[1]) / 2, nx = -dz / L * 0.18, nz = dx / L * 0.18;
+      const top = rail ? yS + 0.12 : yS - 0.02;
+      add('stairWall', gbox(L + 0.06, top - y0, 0.36, mx, y0, mz, rot));
+      if (rail) { add('wkCap', gbox(L + 0.06, 0.09, 0.48, mx, top, mz, rot)); railRun([p[0], top + 0.09, p[1]], [q[0], top + 0.09, q[1]], 0.98); }
+      colliders.addPolygon([[p[0] + nx, p[1] + nz], [q[0] + nx, q[1] + nz], [q[0] - nx, q[1] - nz], [p[0] - nx, p[1] - nz]], y0 - 0.5, rail ? yS + 1.2 : yS - 0.1); };
+    const o = S.out + 0.16, hw = LINK.hw + 0.02, edge = [...offsetLine(S.line, -o).slice(0, 4)].map(p => p.slice());
+    edge[3] = shelfAt(LINK.t - hw, o);
+    for (let i = 0; i < 3; i++) { const n = Math.max(1, Math.round(Math.hypot(edge[i + 1][0] - edge[i][0], edge[i + 1][1] - edge[i][1]) / 4)); for (let k = 0; k < n; k++) { const P = (t) => [edge[i][0] + (edge[i + 1][0] - edge[i][0]) * t, edge[i][1] + (edge[i + 1][1] - edge[i][1]) * t]; wallSeg(P(k / n), P((k + 1) / n)); if (k) { const [x, z] = P(k / n); add('wkBollard', gbox(0.03, 3.9, 0.37, x, S.yard - 0.1, z, -Math.atan2(edge[i + 1][1] - edge[i][1], edge[i + 1][0] - edge[i][0]))); } } }
+    wallSeg(edge[0], offsetLine(S.line, 1.4)[0]);
+    wallSeg(shelfAt(LINK.t - hw, o), shelfAt(LINK.t + hw, o), false); wallSeg(shelfAt(LINK.t + hw, o), shelfAt(8.45, o)); // under the bridge, then on to Herzberg's wall, with the lower-level door of OSM entrance (-76.5,402.8) in it
+    const y = H(...door), r = -Math.atan2(S.line[4][1] - S.line[3][1], S.line[4][0] - S.line[3][0]), [dx, dz] = shelfAt(4, o + 0.2);
+    box('flat', 2.3, 2.5, 0.08, dx, y, dz, r, 0x34383d); const fr = shelfAt(4, o + 0.26);
+    for (const k of [-0.54, 0.54]) { const [gx, gz] = shelfAt(4 + k, o + 0.25); box('glass', 0.95, 2.15, 0.05, gx, y + 0.14, gz, r, 0xa6c4cc); }
+    box('flat', 3, 0.14, 1.5, ...((q) => [q[0], y + 2.72, q[1]])(shelfAt(4, o + 0.85)), r, 0x3f464d, true);
   }
-  // ---- flagstone court in front of Richcraft's entrance (edge 2, t=.14 -> (-55,395))
-  const court = [[-69, 398], [-64.5, 393.2], [-58.3, 394.6], [-55.6, 399.5], [-57, 404.4], [-62, 404.9], [-65.6, 402.4]];
-  court.forEach(([x, z]) => warn('court', x, z));
-  add('wkFlag', patchGeo(H, court, 0.21, 4));
-  add('wkBand', ribbonGeo(H, [...court, court[0]], 0.4, 0.23, 1.2, 0));
+  buildLink(ctx, H);
   // ---- bollards along the walk's grass side (photo: black bollards line the walk edge)
   const bol = new THREE.CylinderGeometry(0.1, 0.1, 0.95, 8), bolCap = new THREE.SphereGeometry(0.1, 8, 4, 0, 6.283, 0, 1.571);
   for (let i = 0; i < 8; i++) {
@@ -699,20 +883,18 @@ function buildSite(ctx) {
   planter([-66.2, 387.4], [-53.4, 378.6], [0.57, 0.82]);  // Steacie SE wall
   planter([-57.2, 390.4], [-50.3, 385.8], [-0.555, -0.832]); // Richcraft SW face (edge 1), stops short of the door
   planter([-57.6, 392.6], [-56.3, 394.4], [-0.82, 0.574], 1.2); // flank the main door (edge 2)
-  planter([-52.5, 399.2], [-48.3, 405.2], [-0.82, 0.574], 1.2);
+  { const p = P16.at(20.6, -3.05), q = P16.at(8.4, -3.05); planter(p, q, [-P16.ev[0], -P16.ev[1]], 1.3); } // between the east walkway and the ramp wall
   // ---- boulders on the lawn
   const bgeo = new THREE.DodecahedronGeometry(1, 0);
-  for (const [x, z, r] of [[-72.5, 391.5, 0.8], [-71.2, 392.6, 0.5], [-61.5, 408.6, 0.7], [-74.6, 394.8, 0.55]]) {
+  for (const [x, z, r] of [[-76.5, 390.2, 0.8], [-74.6, 391.2, 0.5], [-76.4, 393.6, 0.6]]) {
     const g = bgeo.clone(); g.scale(r * 1.2, r * 0.75, r); g.rotateY(x); g.translate(x, H(x, z) + r * 0.3, z); add(r > 0.65 ? 'boulder' : 'boulderD', g); colliders.addCircle(x, z, r * 0.9); warn('boulder', x, z);
   }
   // ---- plain red name signs on posts (no logo)
   const red = { bg: '#b3262e', fg: '#ffffff', w: 2.1, h: 0.55, size: 56, lift: 1.55, mount: false };
   const sign = (x, z, d, text) => { SIGNS.push({ ...red, x, z, y: H(x, z), ang: Math.atan2(d[0], d[1]), text, ex: 0.9 }); colliders.addCircle(x, z, 0.5); warn('sign ' + text, x, z); };
-  sign(-71.2, 394.7, [-0.55, 0.83], 'Richcraft Hall');
-  sign(-64.2, 389.2, [-0.45, 0.89], 'Steacie Building');
+  sign(-69.6, 390.8, [-0.55, 0.83], 'Richcraft Hall');
+  sign(-66.3, 389, [-0.45, 0.89], 'Steacie Building');
   sign(-86.2, 401.6, [-0.9, 0.44], 'Herzberg Laboratories');
-  // ---- roadside P16 sign at the passage mouth (plain sans, facing the approach along University Dr)
-  { const x = -33.2, z = 431.2; SIGNS.push({ x, z, y: H(x, z), ang: Math.atan2(-0.81, 0.585), text: 'P16 Parking', bg: '#0c4a8a', fg: '#ffffff', w: 2.8, h: 0.8, size: 74, lift: 2.1, mount: false }); colliders.addCircle(x, z, 0.5); warn('P16 sign', x, z); }
   // ---- river side of Richcraft: paved terrace with a limestone seat wall, rubble-stone bank wall along the water's edge
   const T = [[-7.5, 441.6], [11.5, 430.6]];
   T.forEach(([x, z]) => warn('terrace', x, z));
@@ -780,12 +962,14 @@ export function build(ctx) {
   const { scene, data } = ctx;
   const env = { terrain: ctx.terrain, floors: ctx.floors, colliders: ctx.colliders };
   B = {}; SIGNS.length = 0; seed = 5;
+  for (const r of data.roads) if (MY_WAYS.has(r.id)) r.campusTunnel = false; // ground.js has built: trees, props and the map may see them again
   for (const style of claims) {
     const b = data.buildings.find(x => x.style === style);
     if (!b) { console.warn('east.js: no building with style', style); continue; }
-    const r = buildBuilding(b, SPECS[style], env);
+    const r = buildBuilding(b, SPECS[style], style === 'richcraft' ? { ...env, terrain: { ...ctx.terrain, heightAt: topAt(ctx.terrain), minUnder: () => PASS.base } } : env);
     if (new URLSearchParams(location.search).has('dbg')) console.log('east', style, 'base', r.base.toFixed(2), r.doors);
   }
+  buildP16(ctx);
   buildSite(ctx);
   const group = new THREE.Group(); group.name = 'landmarks-east';
   buildSigns(group); // before the meshes: the sign posts go into 'flat'

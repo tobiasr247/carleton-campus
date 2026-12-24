@@ -17,6 +17,7 @@ const SPOTS = [
   [-354, 576, 0],      // wagon: P1
   [270, 117, 0],       // sports coupe: P3
   [45.4, 407.8, -1.7], // hypercar: kerbside on University Drive by Richcraft
+  [-70.7, 256.7, 0.6], // FED truck: bay in the lot by the engineering buildings (Mackenzie)
 ];
 
 const KERBSIDE = new Set([0, 1, 9]); // not in a marked lot
@@ -329,10 +330,12 @@ export async function build(ctx) {
     current = v; v.active = true; fov0 = camera.fov; wake(v); acc = 0; scanT = 0;
     ctx.player.setRide(v);
     ctx.player.face(v.yaw); camYaw = v.yaw; camOff = 0; lastYaw = v.yaw; lastPitch = ctx.player.pitch; pitchOff = 0; camDist = v.spec.chase.dist;
-    ctx.interact.exclusive = { label: () => (v.speed > 5 ? 'Slow down to get out' : 'Get out'), action: () => exit() };
+    const bar = v.model.beacon ? ' · L light bar' : '';
+    ctx.interact.exclusive = { label: () => (v.speed > 5 ? 'Slow down to get out' : 'Get out') + bar, action: () => exit() };
     v.model.setLights?.(true);
     if (audio.ac) audio.ac.resume();
     ctx.ui?.toast?.('WASD drive · Space handbrake · C camera · R reset · N sound · E get out');
+    if (bar) ctx.ui?.toast?.('Press L to flash the light bar');
   }
 
   function exitSpot(v) {
@@ -454,6 +457,7 @@ export async function build(ctx) {
     if (!current) return;
     if (e.code === 'KeyC') { camMode = (camMode + 1) % 3; camOff = pitchOff = 0; ctx.ui?.toast?.(['Chase camera', 'Hood camera', 'Driver camera'][camMode]); }
     if (e.code === 'KeyR') resetToRoad(current);
+    if (e.code === 'KeyL' && current.model.beacon) ctx.ui?.toast?.(current.model.beacon() ? 'Light bar on' : 'Light bar off');
   });
 
   // ---------- loop ----------

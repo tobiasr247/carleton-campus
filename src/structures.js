@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { pip as inRing } from './geom.js';
 import { pbr } from './materials.js';
+import { QUAD_WAYS } from './landmarks/quad.js';
 import { LOCK_WAYS, LOCK_STEPS } from './locks.js'; // Hartwells gate walkways + their steps: locks.js
 
 const COLORS = { conc: '#bdbab2', concDark: '#a39f97', metal: '#2e3135', wood: '#8b6b46', asphalt: '#3d3f43', ballast: '#8a857d', steel: '#454c55', path: '#b2afa8', tread: '#c9c5bc', riser: '#6a665f', soffit: '#4b4c50', wallDark: '#b9b5aa', stone: '#8e8a82', limestone: '#c9c2b0', brick: '#9a5a45' };
@@ -151,6 +152,8 @@ function planFlight(ctx, spec) {
   else up = bldDist(ctx.data, b) <= bldDist(ctx.data, a); // building entrance is the high end
   if (!up) pts.reverse();
   const lo = pts[0], hi0 = pts[pts.length - 1];
+  // OSM ways without a step count: as many 0.17 m steps as the lidar rise needs (was a 0.6 m ramp in a pit)
+  if (!spec.ramp && !(spec.steps > 0)) { const d = Math.abs(H(hi0[0], hi0[1]) - H(lo[0], lo[1])); if (d >= 0.45) spec.steps = Math.min(Math.round(d / 0.17), Math.floor(L / 0.28)); }
   const ramp = !!spec.ramp || !(spec.steps > 0);
   let n = ramp ? 1 : spec.steps;
   let lowY = H(lo[0], lo[1]);
@@ -366,7 +369,7 @@ function conflict(ctx, f) {
 function planStairs(ctx) {
   for (const r of ctx.data.roads) {
     if (r.kind !== 'steps' || r.campusTunnel || r.tunnel) continue;
-    if (r.id === 282079591) continue; // A6 owns the MacOdrum entrance steps
+    if (ctx.ownWays?.has(r.id) && QUAD_WAYS.includes(r.id)) continue; // quad, library, Azrieli and Herzberg stairs: landmarks/quad.js
     if (LOCK_STEPS.has(r.id)) continue; // steps onto the Hartwells gate walkways: locks.js
     if (!(r.steps > 0) && r.pts.length > 3 && dist(r.pts[0], r.pts[r.pts.length - 1]) < 0.5) continue; // closed zero-step loop (1112174773): a ring of ramps, not a flight
     if (r.id === 29570485 && !noStation) continue;  // Nicol stairs into the station underpass: planStation()
@@ -374,14 +377,13 @@ function planStairs(ctx) {
     planFlight(ctx, { id: r.id, pts: r.pts, width: r.width, steps: r.steps, incline: r.incline, covered: r.covered });
   }
 }
-const A6_OWNED = new Set(['macodrum-quad-ramp', 'macodrum-ramp-wall', 'quad-seating-steps']);
+// guessed features with no support in lidar / OSM / the user's description of the place (round 9): retired
+const A6_OWNED = new Set(['macodrum-quad-ramp', 'macodrum-ramp-wall', 'quad-seating-steps', 'paterson-sunken-court', 'tory-entrance-terrace']);
 function prepareFeatures(ctx) {
   const H = ctx.terrain.heightAt;
   feats = feats.filter(f => {
     if (!f.pts || f.pts.length < 2) return false;
-    // Round 7 (A6): the library NW plaza edge (broad steps, switchback ramp, limestone wall) is built from lidar by landmarks/core.js;
-    // these three guessed features (straight ramp inside the plaza, seating tiers that dug pits + a shelf) are retired.
-    if (A6_OWNED.has(f.id)) { skipped.push(f.id + ': built by core.js (lidar-derived plaza edge)'); return false; }
+    if (A6_OWNED.has(f.id)) { skipped.push(f.id + ': retired, landmarks/quad.js builds what the lidar shows'); return false; }
     const why = conflict(ctx, f);
     if (why) { skipped.push(f.id + ': ' + why); return false; }
     return true;
@@ -389,7 +391,7 @@ function prepareFeatures(ctx) {
   for (const f of feats) {
     const w = f.width || 2.5;
     if (f.kind === 'stairs') planFlight(ctx, { id: f.id, pts: f.pts, width: w, steps: f.steps, rise: f.rise || undefined });
-    else if (f.kind === 'ramp') planFlight(ctx, { id: f.id, pts: f.pts, width: w, rise: f.rise || 0.3, ramp: true, topY: f.id === 'macodrum-quad-ramp' ? quadRampTop(H, f.pts) : undefined }); // round 6: library plaza level read from the (A6-reseated) terrain, not pinned
+    else if (f.kind === 'ramp') planFlight(ctx, { id: f.id, pts: f.pts, width: w, rise: f.rise || 0.3, ramp: true, });
     else if (f.kind === 'seating_steps') planFlight(ctx, { id: f.id, pts: f.pts, width: w, steps: f.steps || 3, rise: (f.steps || 3) * (f.height || 0.4), noRail: true });
   }
   for (const f of feats) {
@@ -1538,13 +1540,6 @@ export function build(ctx) {
       polyColliders(colliders, pts, g.map(v => v - 0.2), yt, 0.22);
     }
   }
-}
-
-// Round 6: top of the Main Quad ramp = ground 3 m beyond its top end (the library plaza, set by core.js prepare which runs first).
-function quadRampTop(H, pts) {
-  const a = pts[pts.length - 2], b = pts[pts.length - 1], L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
-  const ys = [1, 2, 3, 4].map(k => H(b[0] + (b[0] - a[0]) / L * k, b[1] + (b[1] - a[1]) / L * k));
-  return ys.sort((p, q) => p - q)[1]; // robust: second lowest of 4 samples
 }
 
 // ---------------------------------------------------------------- round 8: drivability audit (console: __campus.structures.audit())

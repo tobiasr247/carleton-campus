@@ -89,8 +89,8 @@ const CSS = `
 const key = k => `<kbd>${k}</kbd>`;
 const table = rows => rows.map(([k, v]) => `<div><span>${v}</span><b>${k.split(' ').map(key).join('')}</b></div>`).join('');
 const CONTROLS = `<div class="hud-keys"><section><h3>On foot</h3>${table([['WASD', 'Walk (or arrow keys)'], ['Mouse', 'Look around'], ['Shift', 'Sprint'], ['Space', 'Jump'], ['E', 'Drive or board']])}
-<h3>Bus and train</h3>${table([['E', 'Board when doors are open'], ['Mouse', 'Look out the window'], ['E', 'Get off at a stop']])}</section>
-<section><h3>Driving</h3>${table([['W S', 'Accelerate, brake, reverse'], ['A D', 'Steer'], ['Space', 'Handbrake'], ['C', 'Change camera'], ['R', 'Reset onto the road'], ['E', 'Get out (slow down first)']])}
+<h3>Bus and train</h3>${table([['Walk in', 'Board at an open door'], ['E', 'Sit down, or call a bus at a stop'], ['F', 'Drive the bus'], ['Mouse', 'Look out the window'], ['E', 'Get off (bus: anywhere)']])}</section>
+<section><h3>Driving</h3>${table([['W S', 'Accelerate, brake, reverse'], ['A D', 'Steer'], ['Space', 'Handbrake'], ['C', 'Change camera'], ['R', 'Reset onto the road'], ['L', 'Light bar (FED truck)'], ['E', 'Get out (slow down first)']])}
 <h3>Anywhere</h3>${table([['M', 'Map and teleport'], ['H', 'Controls'], ['N', 'Sound on or off'], ['Esc', 'Pause menu']])}</section></div>`;
 
 const link = (href, t) => `<a href="${href}" target="_blank" rel="noopener">${t}</a>`;
@@ -181,7 +181,7 @@ export function build(ctx) {
 
   // --- state ---
   const cam = ctx.camera, dir = new ctx.THREE.Vector3();
-  const vehicle = () => ctx.vehicles?.current || null;
+  const vehicle = () => ctx.vehicles?.current || ctx.transit?.driving || null; // a car, or the bus the player drives
   const pose = () => {
     const v = vehicle(), p = v || ctx.player?.position || cam.position; // in a car, mark the car, not the chase camera
     cam.getWorldDirection(dir); return { x: p.x, z: p.z, yaw: Math.atan2(-dir.x, -dir.z) };
@@ -298,6 +298,7 @@ export function build(ctx) {
 
   // --- places and teleport ---
   function leaveRide() {
+    if (ctx.transit?.driving) ctx.transit.stopDriving(true);
     if (vehicle()) { ctx.vehicles.exit(); if (vehicle()) { toast('Stop the vehicle before teleporting'); return false; } }
     if (ctx.transit?.riding) ctx.transit.debug?.leave(ctx.transit.riding); // transit restores its own glass, prompt and player
     if (ctx.player?.riding) ctx.player.setRide(null, { x: ctx.player.position.x, z: ctx.player.position.z });
@@ -435,11 +436,11 @@ export function build(ctx) {
     if (v) {
       const kmh = Math.round(v.speed * 3.6), gear = v.vf < -0.3 ? 'R' : 'D', txt = v.name + kmh + gear;
       if (txt !== spTxt) { spTxt = txt; spName.textContent = v.name; spV.textContent = kmh; spG.textContent = gear; spBar.style.transform = `scaleX(${Math.min(1, v.speed / (v.spec?.topSpeed || 50))})`; }
-      html = [['WASD', 'drive'], ['Space', 'handbrake'], ['C', 'camera'], ['R', 'reset'], ['N', 'sound'], ['E', 'get out']].map(([k, l]) => `<span>${key(k)}${l}</span>`).join('');
+      html = [['WASD', 'drive'], ['Space', 'handbrake'], ...(v.kind === 'bus' ? [['F', 'doors']] : []), ['C', 'camera'], ['R', 'reset'], ...(v.model?.beacon ? [['L', 'light bar']] : []), ['N', 'sound'], ['E', 'get out']].map(([k, l]) => `<span>${key(k)}${l}</span>`).join('');
     } else if (t) {
       const here = t.door > 0.5, off = ctx.interact?.exclusive?.label?.();
       html = `<span class="stop"><small>${here ? 'Now stopped at' : 'Next stop'}</small>${t.nextStop || ''}</span><span>${t.name}</span><span>${key('Mouse')}look</span>`
-        + (off ? `<span class="off">${key('E')}Get off</span>` : `<span>${key('E')}get off at a stop</span>`);
+        + (t.kind === 'bus' ? `<span class="off">${key('E')}${ctx.transit.debug.ride.off ? 'Stopping, press again to stay' : 'Get off'}</span><span>${key('F')}drive the bus</span>` : off ? `<span class="off">${key('E')}Get off</span>` : `<span>${key('E')}get off at Carleton</span>`);
     }
     if (html !== stripHtml) { stripHtml = html; strip.innerHTML = html; strip.hidden = !html; }
   }

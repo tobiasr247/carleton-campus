@@ -16,15 +16,18 @@ A fan-made 3D version of the Carleton University campus in Ottawa that runs in y
 | Mouse / arrow keys | Look / turn |
 | Shift | Sprint |
 | Space | Jump, or handbrake while driving |
+| F | Drive the bus you are standing beside or riding |
 | C / R / N | While driving: change camera / reset / sound |
+| L | FED truck: light bar |
 | Esc | Menu, with Low, Medium and High graphics |
 | M | Campus map: search for a building or click to teleport |
 | H | Help |
 
 ## What's in it
 
-- Ten vehicles to drive, from an e-scooter to a hypercar. All designs are original.
-- Campus buses and trains that run on their own and that you can ride.
+- Eleven vehicles to drive, from an e-scooter to a hypercar, plus the engineering faculty's FED truck.
+- Campus buses you can ride or drive, and trains that loop through tunnels at the edges of the map.
+- The real levels of the campus: the raised quad, its stairs, and the walkway from Herzberg to Steacie and Richcraft.
 - A detailed train station, and about 12,600 trees placed from lidar and city tree data.
 - Real building heights from the City of Ottawa's 2020 LiDAR survey.
 - The real campus layout from OpenStreetMap: about 880 buildings, roads and paths, the Rideau River, the canal, the O-Train line and real tree positions.

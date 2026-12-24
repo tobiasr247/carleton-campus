@@ -6,6 +6,7 @@
 // height field) is dipped under them so grass never pokes through. ctx.parkingStalls = [{x,z,yaw}] is set in build().
 import { LOCK_AREA, LOCK_WAYS } from './locks.js';
 import { tile } from './materials.js';
+import { gradePaths, snapshot, rasterLift } from './pathgrade.js';
 export const claims = [];
 
 const CELL_FINE = 4;
@@ -74,6 +75,7 @@ const pct = (sorted, q) => sorted[Math.floor(q * (sorted.length - 1))]; // of an
 // ---------- prepare: flatten water to sensible levels ----------
 export function prepare(ctx) {
   const T = ctx.terrain, data = ctx.data;
+  snapshot(T); // first prepare of all: roads are graded, nothing is carved yet
   waterPieces = [];
   const tb = T.bounds;
   for (const a of data.areas) {
@@ -117,7 +119,7 @@ const CAR_KINDS = new Set(['motorway', 'trunk', 'primary', 'secondary', 'tertiar
 // After all carving: relax kinks in the height field under vehicle roads (cars drive at speed on heightAt).
 // Only grid nodes on a carriageway move, at most 0.5 m; underpasses and bridge approaches are left alone.
 export function afterPrepare(ctx) {
-  const T = ctx.terrain, b = T.bounds, cell = T.cell;
+  const T = ctx.terrain, b = T.bounds, cell = T.cell, pre = T.grid.h.slice();
   const nx = Math.round((b.x1 - b.x0) / cell) + 1, nz = Math.round((b.z1 - b.z0) / cell) + 1;
   const plans = (ctx.structures && ctx.structures.plans) || [], ends = [];
   for (const r of ctx.data.roads) if (r.bridge) ends.push(r.pts[0], r.pts[r.pts.length - 1]);
@@ -173,14 +175,15 @@ export function afterPrepare(ctx) {
     sq[0][0] = sq[3][0] = x - 0.5; sq[1][0] = sq[2][0] = x + 0.5; sq[0][1] = sq[1][1] = z - 0.5; sq[2][1] = sq[3][1] = z + 0.5;
     T.flatten(sq, h[k]);
   }
-  smoothLawn(ctx, nx, nz);
+  const onPath = gradePaths(ctx, { isCar: r => CAR_KINDS.has(r.kind) && !r.bridge && !r.tunnel && !r.campusTunnel, water: waterPieces, pre });
+  smoothLawn(ctx, nx, nz, onPath);
 }
 
 // The raw elevation model carries +-10-20 cm of survey noise on open ground, which costs triangles and shows as lumps.
 // Blur it away (at most 30 cm) everywhere nothing is built on it: not near buildings, rail, water, bridges or structures.
-function smoothLawn(ctx, nx, nz) {
+function smoothLawn(ctx, nx, nz, onPath) {
   const T = ctx.terrain, b = T.bounds, cell = T.cell, data = ctx.data, B = data.bounds;
-  const h = new Float32Array(nx * nz), fixed = new Uint8Array(nx * nz);
+  const h = new Float32Array(nx * nz), fixed = onPath.slice();
   const j0 = Math.max(1, Math.floor((B.minX - 40 - b.x0) / cell)), j1 = Math.min(nx - 2, Math.ceil((B.maxX + 40 - b.x0) / cell));
   const i0 = Math.max(1, Math.floor((B.minZ - 40 - b.z0) / cell)), i1 = Math.min(nz - 2, Math.ceil((B.maxZ + 40 - b.z0) / cell));
   for (let i = i0 - 1; i <= i1 + 1; i++) for (let j = j0 - 1; j <= j1 + 1; j++) h[i * nx + j] = T.heightAt(b.x0 + j * cell, b.z0 + i * cell);
@@ -263,7 +266,7 @@ export function build(ctx) {
   const timings = ctx.groundTimings = {}; // ms per build stage (debug)
   let last = performance.now();
   const stage = name => { const now = performance.now(); timings[name] = Math.round((timings[name] || 0) + now - last); last = now; };
-  const H = (x, z) => T.heightAt(x, z);
+  const H = T.baseAt; // the grid only: raised sidewalks add their own lift
   const tb = T.bounds, cell = T.cell;
   const nx = Math.round((tb.x1 - tb.x0) / cell) + 1, nz = Math.round((tb.z1 - tb.z0) / cell) + 1;
 
@@ -420,7 +423,7 @@ radiance *= ${kind === 'asphalt' ? '0.15' : '0.3'};
   function vtx(b, p, off, c) {
     const x = p[0], z = p[1];
     const n = nrm(x, z);
-    push(b, x, H(x, z) + off, z, n[0], n[1], n[2], c, p[2] || 0, p[3] || 0);
+    push(b, x, H(x, z) + off + (p[4] || 0), z, n[0], n[1], n[2], c, p[2] || 0, p[3] || 0);
   }
   // one triangle draped on the terrain (vertices at terrain + off), wound to face up
   function tri(b, p, q, r, off, c) {
@@ -534,7 +537,7 @@ radiance *= ${kind === 'asphalt' ? '0.15' : '0.3'};
       U.push([dx / L, dz / L, L]); N.push([-dz / L, dx / L]);
     }
     const sec = (x, z, ox, oz, req, d, link = true) => {
-      const h = [H(x - ox * halfW, z - oz * halfW), H(x, z), H(x + ox * halfW, z + oz * halfW)];
+      const h = [H(x - ox * halfW, z - oz * halfW), H(x, z), H(x + ox * halfW, z + oz * halfW), T.liftAt(x, z)]; // h[3]: how far this stretch of sidewalk is raised
       return { x, z, ox, oz, d, req, link, h };
     };
     let run = [sec(P[0][0], P[0][1], N[0][0], N[0][1], true, 0, false)], dist = 0;
@@ -573,7 +576,7 @@ radiance *= ${kind === 'asphalt' ? '0.15' : '0.3'};
     const { secs, bevels } = sections(pts, hw);
     if (secs.length < 2) return;
     const road = uvMode === 'road';
-    const at = (s, f) => [s.x + s.ox * hw * f, s.z + s.oz * hw * f, hw * f, road ? hw : s.d];
+    const at = (s, f) => [s.x + s.ox * hw * f, s.z + s.oz * hw * f, hw * f, road ? hw : s.d, road ? 0 : s.h[3]];
     for (let i = 1; i < secs.length; i++) {
       if (!secs[i].link) continue;
       const s0 = secs[i - 1], s1 = secs[i];
@@ -585,22 +588,27 @@ radiance *= ${kind === 'asphalt' ? '0.15' : '0.3'};
         tri(b, p00, p01, p10, off, color);
         tri(b, p10, p01, p11, off, color);
       }
+      if (!road && s0.h[3] + s1.h[3] > 0.02) for (const f of [-1, 1]) { // sides of a raised sidewalk
+        const p = at(s0, f), q = at(s1, f), yp = H(p[0], p[1]), yq = H(q[0], q[1]);
+        quad3(buf('kerb'), [p[0], yp - 0.08, p[1]], [q[0], yq - 0.08, q[1]], [q[0], yq + off + q[4], q[1]], [p[0], yp + off + p[4], p[1]], [s0.ox * f, 0, s0.oz * f], KERBC, [s0.d, 0], [s1.d, 0], [s1.d, 0.2], [s0.d, 0.2]);
+      }
     }
     for (const [ia, ib, sg] of bevels) {
       const A = secs[ia], Bs = secs[ib]; if (cut(key, A.x, A.z)) continue;
       const f = sg > 0 ? -1 : 1;
-      tri(b, [A.x, A.z, 0, road ? hw : A.d], at(A, f), at(Bs, f), off, color);
+      tri(b, [A.x, A.z, 0, road ? hw : A.d, road ? 0 : A.h[3]], at(A, f), at(Bs, f), off, color);
     }
     // round caps (fan on the end section's edge vertices)
     const n = hw > 4 ? 4 : 3;
     const cap = (s, dir) => {
       if (cut(key, s.x, s.z)) return;
       const nlen = Math.hypot(s.ox, s.oz) || 1, nx_ = s.ox / nlen, nz_ = s.oz / nlen, tx = nz_ * dir, tz = -nx_ * dir;
-      let p = [s.x + nx_ * hw, s.z + nz_ * hw, hw, road ? 0 : s.d];
+      const up = road ? 0 : s.h[3];
+      let p = [s.x + nx_ * hw, s.z + nz_ * hw, hw, road ? 0 : s.d, up];
       for (let k = 1; k <= n; k++) {
         const a = k / n * Math.PI, q = [s.x + (nx_ * Math.cos(a) + tx * Math.sin(a)) * hw, s.z + (nz_ * Math.cos(a) + tz * Math.sin(a)) * hw,
-          Math.cos(a) * hw, road ? 0 : s.d + Math.sin(a) * hw * dir];
-        tri(b, [s.x, s.z, 0, road ? 0 : s.d], p, q, off, color); p = q;
+          Math.cos(a) * hw, road ? 0 : s.d + Math.sin(a) * hw * dir, up];
+        tri(b, [s.x, s.z, 0, road ? 0 : s.d, up], p, q, off, color); p = q;
       }
     };
     if (capStart) cap(secs[0], -1);
@@ -631,7 +639,7 @@ radiance *= ${kind === 'asphalt' ? '0.15' : '0.3'};
     }
   }
 
-  const C = s => new THREE.Color(s);
+  const C = s => new THREE.Color(s), KERBC = C('#c6c3ba');
   const ZERO = [0, 0], UP = [0, 1, 0];
   const onCampus = (x, z) => x > -520 && x < 380 && z > -480 && z < 760;
   const BASE = C('#72923c'), GRASS = C('#7a9a40'), WOOD = C('#5d6f34'), ASPH = C('#64605a'), LOT = C('#6f6b64');
@@ -645,7 +653,7 @@ radiance *= ${kind === 'asphalt' ? '0.15' : '0.3'};
   const GC = 24;
   function mkGrid() { return new Map(); }
   function gAdd(grid, seg) {
-    const r = seg.hw + 2;
+    const r = seg.hw + 3;
     for (let i = Math.floor((Math.min(seg.ax, seg.bx) - r) / GC); i <= Math.floor((Math.max(seg.ax, seg.bx) + r) / GC); i++)
       for (let j = Math.floor((Math.min(seg.az, seg.bz) - r) / GC); j <= Math.floor((Math.max(seg.az, seg.bz) + r) / GC); j++) {
         const k = i * 100003 + j; let a = grid.get(k); if (!a) grid.set(k, a = []); a.push(seg);
@@ -713,6 +721,37 @@ radiance *= ${kind === 'asphalt' ? '0.15' : '0.3'};
   const inParking = (x, z) => parking.some(({ r, bb }) => x > bb[0] && x < bb[2] && z > bb[1] && z < bb[3] && pointIn(x, z, r));
 
   stage('grids+widths');
+  // ---------- raised sidewalks: a path running along a kerb stands KERB above the road ----------
+  // Lift per path sample: 1 beside a carriageway, 0 where the path meets one (dropped kerb), ramps between and into side paths.
+  const KERB = 0.15, GAPMAX = 0.9; // widest strip between road edge and sidewalk that is paved over
+  const crossPts = [...(data.points.crossing || []), ...(data.points.pedsignal || [])];
+  const gCross = mkGrid();
+  for (const [x, z] of crossPts) gAdd(gCross, { id: 0, ax: x, az: z, bx: x, bz: z, hw: 3 });
+  const nearCross = (x, z, d = 3) => gHit(gCross, x, z, -1, d - 3);
+  const segD = (sg, x, z) => { const dx = sg.bx - sg.ax, dz = sg.bz - sg.az, t = Math.max(0, Math.min(1, ((x - sg.ax) * dx + (z - sg.az) * dz) / (dx * dx + dz * dz || 1))); const ex = x - sg.ax - dx * t, ez = z - sg.az - dz * t; return Math.sqrt(ex * ex + ez * ez) - sg.hw; };
+  const cellSegs = (g, x, z) => g.get(Math.floor(x / GC) * 100003 + Math.floor(z / GC)) || [];
+  if (ctx.pathGrade && !/nokerb/.test(location.search)) {
+    const { X, Z, nb, W, chains } = ctx.pathGrade, n = X.length, up = new Float32Array(n), cap = new Float32Array(n).fill(1);
+    for (let i = 0; i < n; i++) {
+      const x = X[i], z = Z[i]; if (!onCampus(x, z)) { cap[i] = 0; continue; }
+      const a = nb[i][0] ?? i, b = nb[i][1] ?? i, L = Math.hypot(X[b] - X[a], Z[b] - Z[a]) || 1, ux = (X[b] - X[a]) / L, uz = (Z[b] - Z[a]) / L;
+      let gap = 1e9, side = null;
+      for (const sg of cellSegs(gAll, x, z)) { const d = segD(sg, x, z); if (d < gap) { gap = d; side = sg; } }
+      if (gap < 0.6 || W[i] === 60 || W[i] === 20 || W[i] === 30 || nearCross(x, z, 2.2)) { cap[i] = 0; continue; }
+      if (gap > 1.4 + GAPMAX) continue;
+      const dx = side.bx - side.ax, dz = side.bz - side.az, l = Math.hypot(dx, dz) || 1;
+      if (Math.abs(dx * ux + dz * uz) / l < 0.93) continue;
+      const t = Math.max(0, Math.min(1, ((x - side.ax) * dx + (z - side.az) * dz) / (l * l)));
+      if (Math.abs(H(x, z) - H(side.ax + dx * t, side.az + dz * t)) < 0.3) up[i] = 1;
+    }
+    const spread = (v, better, rate) => { // relax along the network in both directions
+      for (let pass = 0; pass < 6; pass++) { let ch = 0; for (const rev of [0, 1]) for (let q = 0; q < n; q++) { const i = rev ? n - 1 - q : q; for (const j of nb[i]) { const c = v[j] + rate * Math.hypot(X[i] - X[j], Z[i] - Z[j]); if (better(c, v[i])) { v[i] = c; ch = 1; } } } if (!ch) break; }
+    };
+    spread(up, (c, v) => c > v + 1e-4, -1 / 3); spread(cap, (c, v) => c < v - 1e-4, 1 / 1.8);
+    for (let i = 0; i < n; i++) up[i] = Math.min(up[i], cap[i]) * KERB;
+    rasterLift(T, ctx.pathGrade, up, (x, z) => cellSegs(gAll, x, z), segD, GAPMAX);
+  }
+  stage('sidewalk lift');
   const order = { ground: 0, turf: 1, gravel: 1, road: 2, path: 3, paver: 3, dust: 3, mark: 4 };
   function addMesh(key, b, index) {
     const g = new THREE.BufferGeometry();
@@ -766,6 +805,14 @@ radiance *= ${kind === 'asphalt' ? '0.15' : '0.3'};
       }
     };
     near(gAll, 0.9, -0.2, 0.09); near(gPath, 1.5, 0.9, 0.07);
+    const gRail = mkGrid(); // track bed: grass must not cover the ballast
+    for (const r of data.rail || []) if (r.pts && !r.tunnel && !r.bridge) for (let i = 0; i + 1 < r.pts.length; i++) gAdd(gRail, { ax: r.pts[i][0], az: r.pts[i][1], bx: r.pts[i + 1][0], bz: r.pts[i + 1][1], hw: 1.6 });
+    near(gRail, 1.4, 0.4, 0.06);
+    if (!low) { // rubble canal banks: the stone lanes drawn below need the ground to stay under them
+      const gShore = mkGrid();
+      for (const w of data.areas) if (w.kind === 'water' && w.id !== LOCK_AREA) for (let i = 0; i + 1 < w.outer.length; i++) { const [ax, az] = w.outer[i], [bx, bz] = w.outer[i + 1]; if (onCampus(ax, az) && ax < 0) gAdd(gShore, { ax, az, bx, bz, hw: 3 }); }
+      near(gShore, 0.6, 0.2, 0.12);
+    }
     for (const { r, a } of parking) rasterNodes(T, [r, ...(a.holes || [])], (i, j, x, z) => {
       const k = i * nx + j; hard[k] = 1;
       if (pointIn(x + 1.5, z, r) && pointIn(x - 1.5, z, r) && pointIn(x, z + 1.5, r) && pointIn(x, z - 1.5, r) && dip[k] < 0.08) dip[k] = 0.08;
@@ -1004,10 +1051,6 @@ radiance *= ${kind === 'asphalt' ? '0.15' : '0.3'};
 
   stage('roads+paths');
   // ---------- road markings ----------
-  const crossPts = [...(data.points.crossing || []), ...(data.points.pedsignal || [])];
-  const gCross = mkGrid();
-  for (const [x, z] of crossPts) gAdd(gCross, { id: 0, ax: x, az: z, bx: x, bz: z, hw: 3 });
-  const nearCross = (x, z, d = 3) => gHit(gCross, x, z, -1, d - 3);
   const gCarr = mkGrid(); // non-service carriageway segments, to find the road under a crossing
   for (const r of data.roads) if (isCar(r) && r.kind !== 'service') {
     const hw = effHW(r);
@@ -1153,52 +1196,64 @@ radiance *= ${kind === 'asphalt' ? '0.15' : '0.3'};
   }
 
   stage('manholes+zebra');
-  // ---------- kerbs beside campus vehicle roads: battered face + sloping top, 15 cm high ----------
+  // ---------- kerbs along campus roads and lots: battered face + top, 15 cm, dropped to 3 cm at crossings and drives ----------
   if (!/nokerb/.test(location.search)) {
-    const KC = C('#c6c3ba'), b = buf('kerb');
-    const PROF = [[0, -0.1], [0.045, 0.15], [0.26, 0.0]];
+    const b = buf('kerb'), DROP = 0.03;
+    // edge(t, o, h): world point o metres outside the road edge at fraction t, h above it. cls(x, z): kerb height there, 0 = none
+    const run = (edge, L, d, n3, cls) => {
+      const n = Math.max(1, Math.round(L / 0.8)), k = [], wide = [];
+      for (let i = 0; i < n; i++) { const m = edge((i + 0.5) / n, 0.12, 0); k.push(cls(m[0], m[2])); const e = edge((i + 0.5) / n, 0.6, 0); wide.push(T.liftAt(e[0], e[2]) > 0.02); }
+      const at = i => { const p = k[Math.max(0, i - 1)], q = k[Math.min(n - 1, i)]; return Math.min(p || DROP, q || DROP); }; // height at the joint: tapers next to a lower or missing piece
+      for (let i = 0; i < n;) {
+        if (!k[i]) { i++; continue; }
+        const h0 = at(i); let e = i + 1; while (e < n && k[e] && wide[e] === wide[i] && at(e) === h0 && at(e + 1) === h0) e++;
+        if (at(i + 1) !== h0) e = i + 1;
+        const h1 = at(e), t0 = i / n, t1 = e / n, d0 = d + L * t0, d1 = d + L * t1, back = wide[i] ? 0.95 : 0.26;
+        const A = (o, h) => edge(t0, o, h), B = (o, h) => edge(t1, o, h), f0 = wide[i] ? h0 : 0, f1 = wide[i] ? h1 : 0;
+        quad3(b, A(0, -0.1), B(0, -0.1), B(0.045, h1), A(0.045, h0), [-n3[0], 0.18, -n3[1]], KERBC, [d0, 0], [d1, 0], [d1, 0.25], [d0, 0.25]);
+        quad3(b, A(0.045, h0), B(0.045, h1), B(0.2, h1), A(0.2, h0), UP, KERBC, [d0, 0.25], [d1, 0.25], [d1, 0.4], [d0, 0.4]);
+        quad3(b, A(0.2, h0), B(0.2, h1), B(back, wide[i] ? f1 : -0.02), A(back, wide[i] ? f0 : -0.02), wide[i] ? UP : [n3[0], 0.4, n3[1]], KERBC, [d0, 0.4], [d1, 0.4], [d1, 0.6], [d0, 0.6]);
+        i = e;
+      }
+    };
     for (const r of data.roads) {
       if (!isCar(r)) continue;
       const hw = effHW(r);
       if (!r.pts.some(p => onCampus(p[0], p[1]))) continue;
       const { secs, bevels } = sections(r.pts, hw);
-      const keepAt = (x, z) => !(gHit(gAll, x, z, r.id, 0.3) || gHit(gPath, x, z, -1, 1.0) || nearCross(x, z) || cut('road', x, z) || (r.kind === 'service' && inParking(x, z)));
-      for (const side of [-1, 1]) {
-        for (let i = 1; i < secs.length; i++) {
-          if (!secs[i].link) continue;
-          const s0 = secs[i - 1], s1 = secs[i], L = s1.d - s0.d;
-          if (L < 1e-3 || !onCampus(s0.x, s0.z)) continue;
-          // point o metres outside the road edge at fraction t of the span, h above the edge's own chord
-          const E0 = [s0.x + s0.ox * hw * side, s0.z + s0.oz * hw * side], E1 = [s1.x + s1.ox * hw * side, s1.z + s1.oz * hw * side];
-          const y0 = s0.h[side > 0 ? 2 : 0], y1 = s1.h[side > 0 ? 2 : 0];
-          const P = (t, o, h) => [E0[0] + (E1[0] - E0[0]) * t + (s0.ox + (s1.ox - s0.ox) * t) * o * side, y0 + (y1 - y0) * t + h,
-            E0[1] + (E1[1] - E0[1]) * t + (s0.oz + (s1.oz - s0.oz) * t) * o * side];
-          const l = Math.hypot(s0.ox + s1.ox, s0.oz + s1.oz) || 1, ox = (s0.ox + s1.ox) / l * side, oz = (s0.oz + s1.oz) / l * side;
-          const n = Math.max(1, Math.ceil(L));
-          let from = -1;
-          for (let k = 0; k <= n; k++) {
-            let ok = false;
-            if (k < n) { const m = P((k + 0.5) / n, 0.1, 0); ok = keepAt(m[0], m[2]); }
-            if (ok && from < 0) from = k;
-            if (!ok && from >= 0) {
-              const t0 = from / n, t1 = k / n, d0 = s0.d + L * t0, d1 = s0.d + L * t1;
-              let v = 0;
-              for (let q = 0; q + 1 < PROF.length; q++) {
-                const [a, ya] = PROF[q], [c, yc] = PROF[q + 1], m = Math.hypot(c - a, yc - ya), lat = -(yc - ya) / m, up = (c - a) / m;
-                quad3(b, P(t0, a, ya), P(t1, a, ya), P(t1, c, yc), P(t0, c, yc), [ox * lat, up, oz * lat], KC, [d0, v], [d1, v], [d1, v + m], [d0, v + m]);
-                v += m;
-              }
-              from = -1;
-            }
-          }
+      for (let i = 1; i < secs.length; i++) {
+        if (!secs[i].link) continue;
+        const s0 = secs[i - 1], s1 = secs[i], L = s1.d - s0.d;
+        if (L < 1e-3 || !onCampus(s0.x, s0.z)) continue;
+        const dir = [(s1.x - s0.x) / L, (s1.z - s0.z) / L];
+        const cls = (x, z) => gHit(gAll, x, z, r.id, 0.3) || cut('road', x, z) || (r.kind === 'service' && inParking(x, z)) ? 0 : nearCross(x, z) || gHit(gPath, x, z, -1, 1.2, dir) ? DROP : KERB;
+        for (const side of [-1, 1]) {
+          const y0 = s0.h[side > 0 ? 2 : 0], y1 = s1.h[side > 0 ? 2 : 0], l = Math.hypot(s0.ox + s1.ox, s0.oz + s1.oz) || 1;
+          const edge = (t, o, h) => { const ox = s0.ox + (s1.ox - s0.ox) * t, oz = s0.oz + (s1.oz - s0.oz) * t; return [s0.x + (s1.x - s0.x) * t + ox * (hw + o) * side, y0 + (y1 - y0) * t + h, s0.z + (s1.z - s0.z) * t + oz * (hw + o) * side]; };
+          run(edge, L, s0.d, [(s0.ox + s1.ox) / l * side, (s0.oz + s1.oz) / l * side], cls);
         }
       }
       for (const [ia, ib, sg] of bevels) { // kerb top on the outer side of a sharp turn
         const side = sg > 0 ? -1 : 1, A = secs[ia], Bs = secs[ib];
         const mx = A.x + (A.ox + Bs.ox) / 2 * side * (hw + 0.1), mz = A.z + (A.oz + Bs.oz) / 2 * side * (hw + 0.1);
-        if (!onCampus(A.x, A.z) || !keepAt(mx, mz)) continue;
+        if (!onCampus(A.x, A.z) || gHit(gAll, mx, mz, r.id, 0.3) || gHit(gPath, mx, mz, -1, 1) || nearCross(mx, mz)) continue;
         const kt = (s, d, h) => { const x = s.x + s.ox * d * side, z = s.z + s.oz * d * side; return [x, H(x, z) + h, z]; };
-        quad3(b, kt(A, hw + 0.045, 0.15), kt(A, hw + 0.26, 0), kt(Bs, hw + 0.26, 0), kt(Bs, hw + 0.045, 0.15), UP, KC);
+        quad3(b, kt(A, hw + 0.045, KERB), kt(A, hw + 0.26, 0), kt(Bs, hw + 0.26, 0), kt(Bs, hw + 0.045, KERB), UP, KERBC);
+      }
+    }
+    // parking lots: the same kerb round the outline, open where a road or drive comes in, dropped at paths
+    for (const { r, bb } of parking) {
+      if (!onCampus((bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2)) continue;
+      let area = 0; for (let i = 0; i < r.length; i++) { const a = r[i], c = r[(i + 1) % r.length]; area += a[0] * c[1] - c[0] * a[1]; }
+      const s = area > 0 ? 1 : -1; let d = 0;
+      for (let i = 0; i < r.length; i++) {
+        const [ax, az] = r[i], [cx, cz] = r[(i + 1) % r.length], L = Math.hypot(cx - ax, cz - az); if (L < 0.3) continue;
+        const ux = (cx - ax) / L, uz = (cz - az) / L, nx_ = uz * s, nz_ = -ux * s, m = Math.max(1, Math.ceil(L / 4)); // outward normal; 4 m chords follow the ground
+        const cls = (x, z) => gHit(gAll, x, z, -1, 0.35) || inParking(x + nx_ * 0.3, z + nz_ * 0.3) || cut('road', x, z) ? 0 : nearCross(x, z) || gHit(gPath, x, z, -1, 1.2, [ux, uz]) ? DROP : KERB;
+        for (let q = 0; q < m; q++) {
+          const x0 = ax + ux * L * q / m, z0 = az + uz * L * q / m, l = L / m, y0 = H(x0, z0), y1 = H(x0 + ux * l, z0 + uz * l);
+          run((t, o, h) => [x0 + ux * l * t + nx_ * o, y0 + (y1 - y0) * t + h, z0 + uz * l * t + nz_ * o], l, d, [nx_, nz_], cls); d += l;
+        }
       }
     }
   }
@@ -1265,7 +1320,10 @@ radiance *= ${kind === 'asphalt' ? '0.15' : '0.3'};
       for (let i = 0; i < segs.length - 1; i++) {
         const [x0, z0] = segs[i], [x1, z1] = segs[i + 1];
         if (x0 < B.minX - 80 || x0 > B.maxX + 80 || z0 < B.minZ - 80 || z0 > B.maxZ + 80) continue;
-        strip('gravel', x0, z0, x1, z1, 3.5, 0.02, SH);
+        const L = Math.hypot(x1 - x0, z1 - z0) || 1, ox = -(z1 - z0) / L, oz = (x1 - x0) / L, mx = (x0 + x1) / 2, mz = (z0 + z1) / 2;
+        const steep = !low && onCampus(mx, mz) && Math.abs(H(mx + ox * 2, mz + oz * 2) - H(mx - ox * 2, mz - oz * 2)) > 0.8;
+        if (!steep) { strip('gravel', x0, z0, x1, z1, 3.5, 0.02, SH); continue; }
+        for (const o of [-2.4, -1.2, 0, 1.2, 2.4]) strip('gravel', x0 + ox * o, z0 + oz * o, x1 + ox * o, z1 + oz * o, 1.25, 0.03, SH); // rubble bank: narrow lanes follow the slope
       }
     }
   }
